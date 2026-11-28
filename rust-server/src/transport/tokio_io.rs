@@ -5,7 +5,7 @@ use crate::packet::{
 use anyhow::{Context, Result};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     os::fd::{AsRawFd, RawFd},
@@ -94,7 +94,7 @@ pub struct UdpTxSlot {
     peer_len: libc::socklen_t,
     control: ControlBuffer,
     control_len: usize,
-    owner_key: u8,
+    owner_key: Option<usize>,
 }
 
 impl UdpTxSlot {
@@ -105,7 +105,7 @@ impl UdpTxSlot {
             peer_len: 0,
             control: ControlBuffer::new(),
             control_len: 0,
-            owner_key: 0,
+            owner_key: None,
         }
     }
 
@@ -160,7 +160,25 @@ pub struct TokioIo {
     counters: IoCounters,
     tun_fatal: bool,
     _kernel_networking: KernelNetworking,
-    client_in_flight: [u16; 256],
+    client_in_flight: HashMap<usize, u16>,
+}
+
+fn release_client_in_flight(
+    client_in_flight: &mut HashMap<usize, u16>,
+    owner_key: Option<usize>,
+) {
+    let Some(owner) = owner_key else {
+        return;
+    };
+    let remove = if let Some(count) = client_in_flight.get_mut(&owner) {
+        *count = count.saturating_sub(1);
+        *count == 0
+    } else {
+        false
+    };
+    if remove {
+        client_in_flight.remove(&owner);
+    }
 }
 
 pub struct PacketSink<'a> {
@@ -175,7 +193,7 @@ pub struct PacketSink<'a> {
     counters: &'a mut IoCounters,
     tun_fatal: &'a mut bool,
     urgent_udp_flush: &'a mut bool,
-    client_in_flight: &'a mut [u16; 256],
+    client_in_flight: &'a mut HashMap<usize, u16>,
 }
 
 pub trait PacketOutput {
@@ -237,7 +255,7 @@ impl PacketSink<'_> {
         // Mbit, 50 -> ~100, 100 -> ~200), and fair_share is the real ceiling.
         let stream_limit = (active_streams.max(1) * 10).clamp(64, available);
         let client_quota = fair_share.min(stream_limit);
-        let in_flight = self.client_in_flight[client_key.min(254)] as usize;
+        let in_flight = self.client_in_flight.get(&client_key).copied().unwrap_or_default() as usize;
         client_quota.saturating_sub(in_flight)
     }
 
@@ -290,24 +308,20 @@ impl PacketSink<'_> {
             self.counters.udp_tx_drops = self.counters.udp_tx_drops.saturating_add(1);
             return false;
         }
-        let owner = if priority {
-            255
-        } else {
-            client_key.min(254) as u8
-        };
+        let owner = (!priority).then_some(client_key);
         let slot = &mut self.udp_tx[slot_id];
         slot.buffer = Some(buffer);
         slot.owner_key = owner;
         slot.prepare_current(peer, source_ip);
-        if !priority {
-            self.client_in_flight[owner as usize] =
-                self.client_in_flight[owner as usize].saturating_add(1);
+        if let Some(owner) = owner {
+            let in_flight = self.client_in_flight.entry(owner).or_default();
+            *in_flight = in_flight.saturating_add(1);
         }
         if priority {
             let insert_pos = self
                 .pending_udp_tx
                 .iter()
-                .position(|&id| self.udp_tx[id].owner_key != 255)
+                .position(|&id| self.udp_tx[id].owner_key.is_some())
                 .unwrap_or(self.pending_udp_tx.len());
             self.pending_udp_tx.insert(insert_pos, slot_id);
             *self.urgent_udp_flush = true;
@@ -497,7 +511,7 @@ impl TokioIo {
             config
                 .tun_name(tun_name.as_str())
                 .address(address)
-                .netmask((255, 255, 255, 0))
+                .netmask((255, 255, 0, 0))
                 .mtu(TUN_MTU)
                 .up();
             let device = create_tun_device(&config, &tun_name)?;
@@ -543,7 +557,7 @@ impl TokioIo {
             },
             tun_fatal: false,
             _kernel_networking: kernel_networking,
-            client_in_flight: [0; 256],
+            client_in_flight: HashMap::new(),
         })
     }
 
@@ -813,11 +827,10 @@ impl TokioIo {
             };
             if self.udp_tx[slot_id].buffer.is_none() {
                 if let Some(slot_id) = self.pop_pending_udp_tx() {
-                    let owner = self.udp_tx[slot_id].owner_key as usize;
-                    if owner < 255 {
-                        self.client_in_flight[owner] =
-                            self.client_in_flight[owner].saturating_sub(1);
-                    }
+                    release_client_in_flight(
+                        &mut self.client_in_flight,
+                        self.udp_tx[slot_id].owner_key,
+                    );
                     self.counters.udp_tx_errors = self.counters.udp_tx_errors.saturating_add(1);
                     self.counters.udp_tx_drops = self.counters.udp_tx_drops.saturating_add(1);
                     self.free_udp_tx.push_back(slot_id);
@@ -916,11 +929,10 @@ impl TokioIo {
                         .saturating_add(packet_count as u64);
                     for _ in 0..packet_count {
                         if let Some(slot_id) = self.pop_pending_udp_tx() {
-                            let owner = self.udp_tx[slot_id].owner_key as usize;
-                            if owner < 255 {
-                                self.client_in_flight[owner] =
-                                    self.client_in_flight[owner].saturating_sub(1);
-                            }
+                            release_client_in_flight(
+                                &mut self.client_in_flight,
+                                self.udp_tx[slot_id].owner_key,
+                            );
                             if let Some(buffer) = self.udp_tx[slot_id].buffer.take() {
                                 self.packet_pool.recycle(buffer);
                             }
@@ -940,11 +952,10 @@ impl TokioIo {
                         let Some(slot_id) = self.pop_pending_udp_tx() else {
                             return;
                         };
-                        let owner = self.udp_tx[slot_id].owner_key as usize;
-                        if owner < 255 {
-                            self.client_in_flight[owner] =
-                                self.client_in_flight[owner].saturating_sub(1);
-                        }
+                        release_client_in_flight(
+                            &mut self.client_in_flight,
+                            self.udp_tx[slot_id].owner_key,
+                        );
                         let length = self.udp_tx[slot_id]
                             .buffer
                             .as_ref()
@@ -1547,7 +1558,7 @@ mod tests {
         let mut counters = IoCounters::default();
         let mut tun_fatal = false;
         let mut urgent_udp_flush = false;
-        let mut client_in_flight = [0u16; 256];
+        let mut client_in_flight = HashMap::new();
 
         let sink = PacketSink {
             tun_fd: -1,
@@ -1567,12 +1578,14 @@ mod tests {
         assert!(sink.has_client_data_slot(1, 1, 36));
         assert!(sink.has_client_data_slot(2, 2, 36));
 
-        sink.client_in_flight[1] = 864;
+        sink.client_in_flight.insert(1, 864);
         assert!(!sink.has_client_data_slot(1, 1, 36));
+        sink.client_in_flight.insert(65_534, 864);
+        assert!(!sink.has_client_data_slot(65_534, 1, 36));
 
         // A low stream count must still allow a full TUN receive batch in
         // flight; the old floor of 16 dropped the tail of every burst.
-        sink.client_in_flight[3] = TUN_RX_DRAIN_BATCH as u16;
+        sink.client_in_flight.insert(3, TUN_RX_DRAIN_BATCH as u16);
         assert!(sink.has_client_data_slot(3, 1, 1));
 
         sink.free_udp_tx.truncate(RESERVED_CONTROL_SLOTS);
@@ -1646,7 +1659,7 @@ mod tests {
         let _ = std::process::Command::new("ip")
             .args(["link", "del", interface])
             .output();
-        let mut io = TokioIo::new("127.0.0.1:0".parse().unwrap(), interface, "10.66.68.1")
+        let mut io = TokioIo::new("127.0.0.1:0".parse().unwrap(), interface, "10.80.0.1")
             .await
             .unwrap();
         let mut packet = [0u8; 44];

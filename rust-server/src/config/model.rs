@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, LazyLock, Mutex},
@@ -729,14 +729,14 @@ pub fn owner_tunnel_ip() -> String {
     crate::server_config::OWNER_TUNNEL_IP.to_owned()
 }
 
-// Is `ip` an address of THIS server's client pool (.3–.250 of its --tun-addr /24)? An address from elsewhere — a 2.1.9
-// export imported into a second server on 10.66.68, a store copied between servers — was handed out as is: the client
-// got TUNCONF 10.66.67.x, the downlink index refused it and the return path led to the other server's TUN.
+// Client pool: all usable host addresses in 10.80.0.0/16 except the gateway and owner addresses.
 pub fn ip_in_pool(ip: &str) -> bool {
     let Some(o) = crate::tun_device::parse_ipv4(ip) else {
         return false;
     };
-    [o[0], o[1], o[2]] == crate::server_config::SUBNET_PREFIX && (3..=250).contains(&o[3])
+    let prefix = crate::server_config::SUBNET_PREFIX;
+    let host = u16::from_be_bytes([o[2], o[3]]);
+    [o[0], o[1]] == prefix && (3..=65_534).contains(&host)
 }
 
 // The address an IMPORTED client gets: its own only when it is in this server's pool and no client already has it —
@@ -751,15 +751,18 @@ pub fn import_ip(db: &Database, ip: &str) -> String {
 }
 
 pub fn get_next_ip(db: &Database) -> Option<String> {
-    let mut buf = String::with_capacity(16);
-    for i in 3..=250u8 {
-        buf.clear();
-        use std::fmt::Write;
-        let p = crate::server_config::SUBNET_PREFIX;
-        let _ = write!(buf, "{}.{}.{}.{i}", p[0], p[1], p[2]);
-        let is_used = db.passwords.values().any(|d| d.ip == buf);
-        if !is_used {
-            return Some(buf);
+    let prefix = crate::server_config::SUBNET_PREFIX;
+    let used: HashSet<&str> = db.passwords.values().map(|entry| entry.ip.as_str()).collect();
+    for host in 3..=65_534u32 {
+        let ip = std::net::Ipv4Addr::new(
+            prefix[0],
+            prefix[1],
+            (host >> 8) as u8,
+            host as u8,
+        )
+        .to_string();
+        if !used.contains(ip.as_str()) {
+            return Some(ip);
         }
     }
     None
@@ -2004,28 +2007,30 @@ mod tests {
             ip: ip.to_owned(),
             ..Default::default()
         };
-        db.passwords.insert("existing".into(), entry("10.66.67.3"));
+        db.passwords.insert("existing".into(), entry("10.80.0.3"));
         // a free in-pool address is kept
-        assert_eq!(super::import_ip(&db, "10.66.67.40"), "10.66.67.40");
+        assert_eq!(super::import_ip(&db, "10.80.0.40"), "10.80.0.40");
         // a taken one, or one from another subnet, gets the next free address
-        assert_eq!(super::import_ip(&db, "10.66.67.3"), "10.66.67.4");
-        assert_eq!(super::import_ip(&db, "10.66.68.9"), "10.66.67.4");
+        assert_eq!(super::import_ip(&db, "10.80.0.3"), "10.80.0.4");
+        assert_eq!(super::import_ip(&db, "10.81.0.9"), "10.80.0.4");
         // an earlier client of the same import counts as taken
         db.passwords
-            .insert("imported-1".into(), entry("10.66.67.4"));
-        assert_eq!(super::import_ip(&db, "10.66.67.4"), "10.66.67.5");
+            .insert("imported-1".into(), entry("10.80.0.4"));
+        assert_eq!(super::import_ip(&db, "10.80.0.4"), "10.80.0.5");
     }
 
     #[test]
     fn ip_in_pool_is_this_servers_pool_only() {
-        // stock config (no --tun-addr): 10.66.67.3–.250
-        assert!(super::ip_in_pool("10.66.67.3") && super::ip_in_pool("10.66.67.250"));
+        assert!(super::ip_in_pool("10.80.0.3"));
+        assert!(super::ip_in_pool("10.80.255.254"));
+        assert!(super::ip_in_pool("10.80.0.255"));
         for bad in [
             "",
-            "10.66.67.1",
-            "10.66.67.2",
-            "10.66.67.251",
-            "10.66.68.3",
+            "10.80.0.0",
+            "10.80.0.1",
+            "10.80.0.2",
+            "10.80.255.255",
+            "10.81.0.3",
             "fd66:67::3",
             "junk",
         ] {
@@ -2037,6 +2042,22 @@ mod tests {
         Database, DatabasePersistence, PasswordEntry, PersistenceQueue, PersistenceUpdate,
         TrafficCounters, TrafficSnapshot, load_database, save_database,
     };
+
+    #[test]
+    fn get_next_ip_allocates_across_third_octet() {
+        let mut db = Database::default();
+        for host in 3..=255u32 {
+            let ip = std::net::Ipv4Addr::new(10, 80, 0, host as u8).to_string();
+            db.passwords.insert(
+                format!("used-{host}"),
+                PasswordEntry {
+                    ip,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(super::get_next_ip(&db).as_deref(), Some("10.80.1.0"));
+    }
 
     #[test]
     fn dns_survives_database_restart() {
@@ -2134,7 +2155,7 @@ mod tests {
         legacy.passwords.insert(
             "legacy-client-pw".to_owned(),
             PasswordEntry {
-                ip: "10.66.67.3".to_owned(),
+                ip: "10.80.0.3".to_owned(),
                 up_bytes: 13,
                 down_bytes: 14,
                 ..PasswordEntry::default()
@@ -2147,7 +2168,7 @@ mod tests {
         assert_eq!(restored.main_password, "legacy-main-pass");
         assert_eq!(restored.main_up_bytes, 11);
         assert!(restored.passwords.contains_key("legacy-client-pw"));
-        assert_eq!(restored.passwords["legacy-client-pw"].ip, "10.66.67.3");
+        assert_eq!(restored.passwords["legacy-client-pw"].ip, "10.80.0.3");
         assert!(directory.join(super::DATABASE_FILE).exists());
         assert!(!legacy_path.exists());
         assert!(
@@ -2177,7 +2198,7 @@ mod tests {
         legacy.passwords.insert(
             "client-pass-16-1".to_owned(),
             PasswordEntry {
-                ip: "10.66.67.3".to_owned(),
+                ip: "10.80.0.3".to_owned(),
                 expires_at: 1_900_000_000,
                 name: "first legacy user".to_owned(),
                 vk_hashes: "hash-a\nhash-b".to_owned(),
@@ -2192,7 +2213,7 @@ mod tests {
         legacy.passwords.insert(
             "client-pass-16-2".to_owned(),
             PasswordEntry {
-                ip: "10.66.67.4".to_owned(),
+                ip: "10.80.0.4".to_owned(),
                 is_deactivated: true,
                 name: "disabled legacy user".to_owned(),
                 up_bytes: 33,
@@ -2213,7 +2234,7 @@ mod tests {
         );
 
         let first = restored.passwords.get("client-pass-16-1").unwrap();
-        assert_eq!(first.ip, "10.66.67.3");
+        assert_eq!(first.ip, "10.80.0.3");
         assert_eq!(first.name, "first legacy user");
         assert_eq!(first.vk_hashes, "hash-a\nhash-b");
         assert_eq!(
@@ -2223,7 +2244,7 @@ mod tests {
 
         let second = restored.passwords.get("client-pass-16-2").unwrap();
         assert!(second.is_deactivated);
-        assert_eq!(second.ip, "10.66.67.4");
+        assert_eq!(second.ip, "10.80.0.4");
 
         assert!(directory.join(super::DATABASE_FILE).exists());
         assert!(!legacy_path.exists());
@@ -2257,11 +2278,11 @@ mod tests {
         assert_eq!(restored.main_password, "short");
         assert!(restored.passwords.contains_key("old8pass"));
         let entry = &restored.passwords["old8pass"];
-        assert_eq!(entry.ip, "10.66.67.3");
+        assert_eq!(entry.ip, "10.80.0.3");
 
         let reloaded = load_database(&directory).unwrap();
         assert_eq!(reloaded.main_password, restored.main_password);
-        assert_eq!(reloaded.passwords["old8pass"].ip, "10.66.67.3");
+        assert_eq!(reloaded.passwords["old8pass"].ip, "10.80.0.3");
         let _ = std::fs::remove_dir_all(directory);
     }
 
@@ -2281,7 +2302,7 @@ mod tests {
             "sqlite-client-16".to_owned(),
             PasswordEntry {
                 name: "current".to_owned(),
-                ip: "10.66.67.10".to_owned(),
+                ip: "10.80.0.10".to_owned(),
                 ..PasswordEntry::default()
             },
         );
@@ -2296,7 +2317,7 @@ mod tests {
             "legacy-client-16".to_owned(),
             PasswordEntry {
                 name: "imported".to_owned(),
-                ip: "10.66.67.11".to_owned(),
+                ip: "10.80.0.11".to_owned(),
                 ..PasswordEntry::default()
             },
         );
@@ -2304,7 +2325,7 @@ mod tests {
             "sqlite-client-16".to_owned(),
             PasswordEntry {
                 name: "current".to_owned(),
-                ip: "10.66.67.10".to_owned(),
+                ip: "10.80.0.10".to_owned(),
                 up_bytes: 1,
                 ..PasswordEntry::default()
             },
@@ -2317,7 +2338,7 @@ mod tests {
         assert_eq!(restored.main_up_bytes, 50);
         assert_eq!(restored.passwords.len(), 1);
         assert_eq!(restored.passwords["sqlite-client-16"].name, "current");
-        assert_eq!(restored.passwords["sqlite-client-16"].ip, "10.66.67.10");
+        assert_eq!(restored.passwords["sqlite-client-16"].ip, "10.80.0.10");
         assert!(legacy_path.exists());
         let _ = std::fs::remove_dir_all(directory);
     }
@@ -2333,7 +2354,7 @@ mod tests {
         sqlite.passwords.insert(
             "shared-password-".to_owned(),
             PasswordEntry {
-                ip: "10.66.67.3".to_owned(),
+                ip: "10.80.0.3".to_owned(),
                 ..PasswordEntry::default()
             },
         );
@@ -2343,7 +2364,7 @@ mod tests {
         legacy.passwords.insert(
             "shared-password-".to_owned(),
             PasswordEntry {
-                ip: "10.66.67.4".to_owned(),
+                ip: "10.80.0.4".to_owned(),
                 ..PasswordEntry::default()
             },
         );
@@ -2351,7 +2372,7 @@ mod tests {
         std::fs::write(&legacy_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
 
         let restored = load_database(&directory).unwrap();
-        assert_eq!(restored.passwords["shared-password-"].ip, "10.66.67.3");
+        assert_eq!(restored.passwords["shared-password-"].ip, "10.80.0.3");
         assert!(legacy_path.exists());
         let _ = std::fs::remove_dir_all(directory);
     }
@@ -2446,7 +2467,7 @@ mod tests {
         database.passwords.insert(
             "client-password1".to_owned(),
             PasswordEntry {
-                ip: "10.66.67.3".to_owned(),
+                ip: "10.80.0.3".to_owned(),
                 up_bytes: 3,
                 down_bytes: 4,
                 ..PasswordEntry::default()
@@ -2633,7 +2654,7 @@ mod tests {
         assert!(!main_sub_uuid.is_empty());
 
         let legacy_entry = db.passwords.get("legacy-slot-pw").unwrap();
-        assert_eq!(legacy_entry.ip, "10.66.67.3");
+        assert_eq!(legacy_entry.ip, "10.80.0.3");
         assert!(!legacy_entry.sub_uuid.is_empty());
 
         let (_, slot_entry) = db
@@ -2643,7 +2664,7 @@ mod tests {
                 k.len() == super::PASSWORD_LEN && *k != &db.main_password && *k != "legacy-slot-pw"
             })
             .unwrap();
-        assert_eq!(slot_entry.ip, "10.66.67.4");
+        assert_eq!(slot_entry.ip, "10.80.0.4");
         assert!(!slot_entry.sub_uuid.is_empty());
 
         assert!(db.repair_stale_password_bindings().is_empty());
@@ -2665,7 +2686,7 @@ mod tests {
             "slot123456789012".to_string(),
             super::PasswordEntry {
                 name: "Клиент555".to_string(),
-                ip: "10.66.67.55".to_string(),
+                ip: "10.80.0.55".to_string(),
                 ..super::PasswordEntry::default()
             },
         );
@@ -2678,7 +2699,7 @@ mod tests {
             .passwords
             .get("slot123456789012")
             .expect("slot must exist");
-        assert_eq!(slot.ip, "10.66.67.55");
+        assert_eq!(slot.ip, "10.80.0.55");
         let _ = std::fs::remove_dir_all(directory);
     }
 
@@ -2732,7 +2753,7 @@ mod tests {
             .passwords
             .get("client1234567890")
             .expect("participant slot exists");
-        assert_eq!(participant.ip, "10.66.67.3");
+        assert_eq!(participant.ip, "10.80.0.3");
         let _ = std::fs::remove_dir_all(directory);
     }
 }

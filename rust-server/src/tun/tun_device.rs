@@ -344,14 +344,14 @@ impl ClientRoute {
 }
 
 pub struct RouteTable {
-    groups: Box<[Option<ClientRoute>; 256]>,
+    groups: HashMap<usize, ClientRoute>,
     active_groups: usize,
 }
 
 impl RouteTable {
     pub fn new() -> Self {
         Self {
-            groups: Box::new(std::array::from_fn(|_| None)),
+            groups: HashMap::new(),
             active_groups: 0,
         }
     }
@@ -367,18 +367,16 @@ impl RouteTable {
         let Some(index) = route_index(ip) else {
             return false;
         };
-        if self.groups[index].is_none() {
-            self.groups[index] = Some(ClientRoute::default());
+        let group = self.groups.entry(index).or_default();
+        if group.is_empty() {
             self.active_groups += 1;
         }
-        if let Some(group) = self.groups[index].as_mut() {
-            group.register(RouteEndpoint {
-                session_id,
-                registration_id,
-                worker_id,
-                slot,
-            });
-        }
+        group.register(RouteEndpoint {
+            session_id,
+            registration_id,
+            worker_id,
+            slot,
+        });
         true
     }
 
@@ -392,7 +390,7 @@ impl RouteTable {
         let Some(index) = route_index(ip) else {
             return;
         };
-        let Some(group) = self.groups[index].as_mut() else {
+        let Some(group) = self.groups.get_mut(&index) else {
             return;
         };
         if let Some(endpoint) = group.endpoints.iter_mut().find(|endpoint| {
@@ -406,12 +404,15 @@ impl RouteTable {
         let Some(index) = route_index(ip) else {
             return false;
         };
-        let Some(group) = self.groups[index].as_mut() else {
-            return false;
+        let (removed, empty) = {
+            let Some(group) = self.groups.get_mut(&index) else {
+                return false;
+            };
+            let removed = group.unregister(registration_id);
+            (removed, group.is_empty())
         };
-        let removed = group.unregister(registration_id);
-        if group.is_empty() {
-            self.groups[index] = None;
+        if empty {
+            self.groups.remove(&index);
             self.active_groups = self.active_groups.saturating_sub(1);
         }
         removed
@@ -432,8 +433,7 @@ impl RouteTable {
     #[inline(always)]
     pub fn active_path_count(&self, key: usize) -> usize {
         self.groups
-            .get(key)
-            .and_then(|group| group.as_ref())
+            .get(&key)
             .map_or(0, |group| group.endpoints.len())
     }
 
@@ -450,8 +450,7 @@ impl RouteTable {
         packet: &[u8],
     ) -> Option<RouteEndpoint> {
         self.groups
-            .get_mut(key)
-            .and_then(|group| group.as_mut())
+            .get_mut(&key)
             .and_then(|group| group.select_packet(now, packet))
     }
 
@@ -487,9 +486,8 @@ impl Default for RouteTable {
 
 #[inline(always)]
 pub fn route_index(ip: [u8; 4]) -> Option<usize> {
-    // swg-panel: the /24 prefix follows the instance's --tun-addr (stock: 10.66.67). One process = one
-    // subnet, so this reads a process-global set once at boot.
-    (ip[..3] == crate::server_config::SUBNET_PREFIX).then_some(ip[3] as usize)
+    let prefix = crate::server_config::SUBNET_PREFIX;
+    (ip[..2] == prefix).then_some(u16::from_be_bytes([ip[2], ip[3]]) as usize)
 }
 
 pub fn parse_ipv4(value: &str) -> Option<[u8; 4]> {
@@ -501,7 +499,7 @@ mod tests {
     use super::*;
 
     fn ip(last: u8) -> [u8; 4] {
-        [10, 66, 67, last]
+        [10, 80, 0, last]
     }
 
     #[test]
@@ -560,8 +558,19 @@ mod tests {
     #[test]
     fn foreign_subnet_is_rejected() {
         let mut table = RouteTable::new();
-        assert!(!table.register([10, 66, 68, 2], 1, 1, 1, 1));
-        assert!(table.select([10, 66, 68, 2]).is_none());
+        assert!(!table.register([10, 81, 0, 2], 1, 1, 1, 1));
+        assert!(table.select([10, 81, 0, 2]).is_none());
+    }
+
+    #[test]
+    fn route_table_supports_addresses_across_the_full_slash16() {
+        let mut table = RouteTable::new();
+        let last_client = [10, 80, 255, 254];
+        assert_eq!(route_index(last_client), Some(65_534));
+        assert!(table.register(last_client, 1, 1, 1, 1));
+        assert_eq!(table.stream_count(last_client), 1);
+        assert!(table.select(last_client).is_some());
+        assert_eq!(route_index([10, 81, 0, 3]), None);
     }
 
     #[test]
@@ -596,7 +605,7 @@ mod tests {
         pkt[2..4].copy_from_slice(&(len as u16).to_be_bytes());
         pkt[9] = 6;
         pkt[12..16].copy_from_slice(&[140, 82, 121, 4]);
-        pkt[16..20].copy_from_slice(&[10, 66, 67, 2]);
+        pkt[16..20].copy_from_slice(&[10, 80, 0, 2]);
         pkt[20..22].copy_from_slice(&80u16.to_be_bytes());
         pkt[22..24].copy_from_slice(&sport.to_be_bytes());
         pkt
@@ -608,7 +617,7 @@ mod tests {
         pkt[2..4].copy_from_slice(&(len as u16).to_be_bytes());
         pkt[9] = 17;
         pkt[12..16].copy_from_slice(&[155, 133, 240, 10]);
-        pkt[16..20].copy_from_slice(&[10, 66, 67, 2]);
+        pkt[16..20].copy_from_slice(&[10, 80, 0, 2]);
         pkt[20..22].copy_from_slice(&27015u16.to_be_bytes());
         pkt[22..24].copy_from_slice(&sport.to_be_bytes());
         pkt
@@ -730,7 +739,7 @@ mod tests {
         let mut pkt4 = [0u8; 20];
         pkt4[0] = 0x45;
         pkt4[2..4].copy_from_slice(&20u16.to_be_bytes());
-        pkt4[16..20].copy_from_slice(&[10, 66, 67, 5]);
+        pkt4[16..20].copy_from_slice(&[10, 80, 0, 5]);
         assert_eq!(RouteTable::packet_key(&pkt4), Some(5));
 
         let mut pkt6 = [0u8; 40];
@@ -806,7 +815,7 @@ mod tests {
                         pkt[0] = 0x45;
                         pkt[9] = 6;
                         pkt[12..16].copy_from_slice(&[185, 220, 100, 50]);
-                        pkt[16..20].copy_from_slice(&[10, 66, 67, 2]);
+                        pkt[16..20].copy_from_slice(&[10, 80, 0, 2]);
                         pkt[20..22].copy_from_slice(&443u16.to_be_bytes());
                         pkt[22..24].copy_from_slice(&54321u16.to_be_bytes());
                         pkt[24..28].copy_from_slice(&cs64_seq.to_be_bytes());
@@ -828,7 +837,7 @@ mod tests {
                         pkt[0] = 0x45;
                         pkt[9] = 17;
                         pkt[12..16].copy_from_slice(&[155, 133, 240, 10]);
-                        pkt[16..20].copy_from_slice(&[10, 66, 67, 2]);
+                        pkt[16..20].copy_from_slice(&[10, 80, 0, 2]);
                         pkt[20..22].copy_from_slice(&27015u16.to_be_bytes());
                         pkt[22..24].copy_from_slice(&27015u16.to_be_bytes());
                         pkt[28..32].copy_from_slice(&cs128_seq.to_be_bytes());
@@ -848,7 +857,7 @@ mod tests {
                     bulk_pkt[0] = 0x45;
                     bulk_pkt[9] = 6;
                     bulk_pkt[12..16].copy_from_slice(&[140, 82, 121, 4]);
-                    bulk_pkt[16..20].copy_from_slice(&[10, 66, 67, 2]);
+                    bulk_pkt[16..20].copy_from_slice(&[10, 80, 0, 2]);
                     bulk_pkt[20..22].copy_from_slice(&80u16.to_be_bytes());
                     bulk_pkt[22..24].copy_from_slice(&49152u16.to_be_bytes());
                     bulk_pkt[24..28].copy_from_slice(&bulk_seq.to_be_bytes());

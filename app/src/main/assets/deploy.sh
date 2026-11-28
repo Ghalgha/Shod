@@ -7,7 +7,7 @@ export TERM="${TERM:-xterm}"
 
 readonly SCRIPT_VERSION="0.1.0"
 
-_name=shod; _iface=shod1; _net=10.66.67; _net6=fd66:67; _tag=Shod_MANAGED
+_name=shod; _iface=shod1; _net=10.80; _net6=fd66:67; _tag=Shod_MANAGED
 _bin=/usr/local/bin/shod; _lib=/usr/local/lib/shod; _conf=/etc/shod
 _img_bin=/usr/local/bin/shod; _img_lib=/usr/local/lib/shod; _img_conf=/etc/shod
 _peer=46000; _web=46002
@@ -20,8 +20,8 @@ readonly Shod_LIB_DIR="$_lib"
 readonly Shod_IMAGE_BIN="$_img_bin"            # inside the Docker image
 readonly Shod_IMAGE_LIB_DIR="$_img_lib"
 readonly Shod_IMAGE_CONFIG_DIR="$_img_conf"
-readonly Shod_SUBNET="${_net}.0/24"
-readonly Shod_GATEWAY="${_net}.1"
+readonly Shod_SUBNET="${_net}.0.0/16"
+readonly Shod_GATEWAY="${_net}.0.1"
 readonly Shod_SUBNET6="${_net6}::/64"
 readonly LOG_FILE="/var/log/${_name}-install.log"
 readonly PEER_PORT="${Shod_PEER_PORT:-$_peer}"
