@@ -163,10 +163,7 @@ pub struct TokioIo {
     client_in_flight: HashMap<usize, u16>,
 }
 
-fn release_client_in_flight(
-    client_in_flight: &mut HashMap<usize, u16>,
-    owner_key: Option<usize>,
-) {
+fn release_client_in_flight(client_in_flight: &mut HashMap<usize, u16>, owner_key: Option<usize>) {
     let Some(owner) = owner_key else {
         return;
     };
@@ -255,7 +252,11 @@ impl PacketSink<'_> {
         // Mbit, 50 -> ~100, 100 -> ~200), and fair_share is the real ceiling.
         let stream_limit = (active_streams.max(1) * 10).clamp(64, available);
         let client_quota = fair_share.min(stream_limit);
-        let in_flight = self.client_in_flight.get(&client_key).copied().unwrap_or_default() as usize;
+        let in_flight = self
+            .client_in_flight
+            .get(&client_key)
+            .copied()
+            .unwrap_or_default() as usize;
         client_quota.saturating_sub(in_flight)
     }
 
