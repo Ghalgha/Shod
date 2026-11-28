@@ -1667,8 +1667,8 @@ mod tests {
         packet[2..4].copy_from_slice(&44u16.to_be_bytes());
         packet[8] = 64;
         packet[9] = 17;
-        packet[12..16].copy_from_slice(&[10, 66, 68, 2]);
-        packet[16..20].copy_from_slice(&[10, 66, 68, 1]);
+        packet[12..16].copy_from_slice(&[10, 80, 0, 2]);
+        packet[16..20].copy_from_slice(&[10, 80, 0, 1]);
         packet[20..22].copy_from_slice(&47_214u16.to_be_bytes());
         packet[22..24].copy_from_slice(&47_231u16.to_be_bytes());
         packet[24..26].copy_from_slice(&24u16.to_be_bytes());
