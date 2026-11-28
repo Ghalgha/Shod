@@ -752,15 +752,14 @@ pub fn import_ip(db: &Database, ip: &str) -> String {
 
 pub fn get_next_ip(db: &Database) -> Option<String> {
     let prefix = crate::server_config::SUBNET_PREFIX;
-    let used: HashSet<&str> = db.passwords.values().map(|entry| entry.ip.as_str()).collect();
+    let used: HashSet<&str> = db
+        .passwords
+        .values()
+        .map(|entry| entry.ip.as_str())
+        .collect();
     for host in 3..=65_534u32 {
-        let ip = std::net::Ipv4Addr::new(
-            prefix[0],
-            prefix[1],
-            (host >> 8) as u8,
-            host as u8,
-        )
-        .to_string();
+        let ip = std::net::Ipv4Addr::new(prefix[0], prefix[1], (host >> 8) as u8, host as u8)
+            .to_string();
         if !used.contains(ip.as_str()) {
             return Some(ip);
         }
@@ -2014,8 +2013,7 @@ mod tests {
         assert_eq!(super::import_ip(&db, "10.80.0.3"), "10.80.0.4");
         assert_eq!(super::import_ip(&db, "10.81.0.9"), "10.80.0.4");
         // an earlier client of the same import counts as taken
-        db.passwords
-            .insert("imported-1".into(), entry("10.80.0.4"));
+        db.passwords.insert("imported-1".into(), entry("10.80.0.4"));
         assert_eq!(super::import_ip(&db, "10.80.0.4"), "10.80.0.5");
     }
 
