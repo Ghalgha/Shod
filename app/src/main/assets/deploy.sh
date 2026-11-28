@@ -5,7 +5,7 @@ set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 export TERM="${TERM:-xterm}"
 
-readonly SCRIPT_VERSION="2.5.3"
+readonly SCRIPT_VERSION="0.1.0"
 
 _name=shod; _iface=shod1; _net=10.66.67; _net6=fd66:67; _tag=Shod_MANAGED
 _bin=/usr/local/bin/shod; _lib=/usr/local/lib/shod; _conf=/etc/shod
