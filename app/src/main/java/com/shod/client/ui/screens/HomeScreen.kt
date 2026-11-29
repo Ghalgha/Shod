@@ -7,9 +7,15 @@ import com.shod.client.ui.components.metalProtrusion
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -152,8 +158,6 @@ fun HomeScreen(
     onOpenDeploy: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val headerActions = LocalHeaderActions.current
-    val statsText by TunnelManager.stats.collectAsState()
     val userFacingError by TunnelManager.userFacingError.collectAsState()
     val ownerMode by settingsStore.uiOwnerMode.collectAsState(initial = false)
     val occupiedProfiles by settingsStore.occupiedProfiles.collectAsState(initial = emptySet())
@@ -190,182 +194,96 @@ fun HomeScreen(
         autoPausedForWifi -> "Ожидание сети"
         else -> "Отключено"
     }
+    val cardBrush = if (darkSurface) {
+        Brush.linearGradient(listOf(Color(0xFF303D49), Color(0xFF202A35), Color(0xFF263541)))
+    } else {
+        Brush.linearGradient(listOf(Color(0xFFF7FBFA), Color(0xFFDCE8E7), Color(0xFFEAF1F0)))
+    }
+    val screenBrush = if (darkSurface) {
+        Brush.linearGradient(listOf(Color(0xFF131A23), Color(0xFF293947), Color(0xFF182630)))
+    } else {
+        Brush.linearGradient(listOf(Color(0xFFD5E2E3), Color(0xFFF0F5F4), Color(0xFFC9D9D8)))
+    }
     Box(
-        modifier = modifier.fillMaxSize().background(page),
+        modifier = modifier.fillMaxSize().background(screenBrush),
     ) {
         Column(
             modifier = Modifier.fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 20.dp),
+                .padding(horizontal = 22.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(26.dp),
         ) {
+            Spacer(Modifier.height(2.dp))
+            TactileConnectionSwitch(
+                active = connected,
+                busy = connecting || stopping,
+                enabled = !connecting && !stopping,
+                accent = accent,
+                surface = raised,
+                highlight = lightEdge,
+                shadow = deepEdge,
+                onClick = onToggleConnection,
+            )
+            Text(
+                when {
+                    stopping -> "Отключение"
+                    connecting -> "Подключение"
+                    connected -> "Подключено"
+                    autoPausedForWifi -> "Ожидание сети"
+                    else -> "Отключено"
+                },
+                color = ink.copy(alpha = 0.82f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
             Column(
                 modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                NeomorphicTile(
+                    title = "Серверы",
+                    detail = activeServerName,
+                    symbol = "◎",
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
+                    background = cardBrush,
+                    highlight = lightEdge,
+                    shadow = deepEdge,
+                    accent = accent,
+                    ink = ink,
+                    muted = muted,
+                    onClick = { showServerDialog = true },
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                        Box(
-                            modifier = Modifier.size(44.dp)
-                                .shadow(7.dp, RoundedCornerShape(15.dp))
-                                .background(raised, RoundedCornerShape(15.dp))
-                                .border(1.dp, lightEdge.copy(alpha = 0.75f), RoundedCornerShape(15.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("S", color = accent, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text("Shod", color = ink, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    headerActions?.let { Row(content = it) }
-                }
-
-                NeomorphicSurface(
-                    background = raised,
-                    highlight = lightEdge,
-                    shadow = deepEdge,
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 30.dp,
-                    contentPadding = 24.dp,
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(13.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                Modifier.size(8.dp).background(
-                                    when {
-                                        connected -> accent
-                                        connecting || stopping -> Color(0xFFD59A55)
-                                        else -> muted.copy(alpha = 0.65f)
-                                    },
-                                    RoundedCornerShape(50),
-                                )
-                            )
-                        }
-                        Text(
-                            when {
-                                stopping -> "Завершаем связь"
-                                connecting -> "Устанавливаем связь"
-                                connected -> "Вы в безопасности"
-                                autoPausedForWifi -> "Ждём сеть"
-                                else -> "Shod отключён"
-                            },
-                            color = ink,
-                            fontSize = 25.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        TactileConnectionSwitch(
-                            active = connected,
-                            busy = connecting || stopping,
-                            enabled = !connecting && !stopping,
-                            accent = accent,
-                            surface = raised,
-                            highlight = lightEdge,
-                            shadow = deepEdge,
-                            onClick = onToggleConnection,
-                        )
-                    }
-                }
-
-                TactileSurface(
-                    background = raised,
-                    highlight = lightEdge,
-                    shadow = deepEdge,
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 20.dp,
-                    contentPadding = 16.dp,
-                    onClick = { showServerDialog = true },
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        NeomorphicInset(
-                            background = page,
-                            highlight = lightEdge,
-                            shadow = deepEdge,
-                            modifier = Modifier.size(48.dp),
-                            cornerRadius = 15.dp,
-                        ) {
-                            Text("◎", color = accent, fontSize = 25.sp)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                activeServerName,
-                                color = ink,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text("›", color = accent, fontSize = 30.sp, fontWeight = FontWeight.Light)
-                    }
-                }
-
-                NeomorphicInset(
-                    background = page,
-                    highlight = lightEdge,
-                    shadow = deepEdge,
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 22.dp,
-                    contentPadding = 18.dp,
-                ) {
-                    Text(statsText, color = ink, fontSize = 14.sp, lineHeight = 21.sp)
-                }
-
-                NeomorphicSurface(
-                    background = raised,
-                    highlight = lightEdge,
-                    shadow = deepEdge,
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 22.dp,
-                    contentPadding = 0.dp,
-                ) {
-                    Column {
-                        NeomorphicActionRow(
-                            title = "Хеши и авторизация",
-                            subtitle = "Настройки подключения",
-                            symbol = "⌘",
-                            ink = ink,
-                            muted = muted,
-                            accent = accent,
-                            background = page,
-                            highlight = lightEdge,
-                            shadow = deepEdge,
-                            onClick = onOpenCredentials,
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 18.dp),
-                            color = deepEdge.copy(alpha = 0.55f),
-                        )
-                        NeomorphicActionRow(
-                            title = "Мощность",
-                            subtitle = "$workersPerHash потоков",
-                            symbol = "◈",
-                            ink = ink,
-                            muted = muted,
-                            accent = accent,
-                            background = page,
-                            highlight = lightEdge,
-                            shadow = deepEdge,
-                            onClick = { showWorkerDialog = true },
-                        )
-                    }
+                    NeomorphicTile(
+                        title = "Мощность",
+                        detail = "$workersPerHash потоков",
+                        symbol = "◈",
+                        modifier = Modifier.weight(1f).heightIn(min = 112.dp),
+                        background = cardBrush,
+                        highlight = lightEdge,
+                        shadow = deepEdge,
+                        accent = accent,
+                        ink = ink,
+                        muted = muted,
+                        onClick = { showWorkerDialog = true },
+                    )
+                    NeomorphicTile(
+                        title = "Хеши и авторизация",
+                        detail = null,
+                        symbol = "⌘",
+                        modifier = Modifier.weight(1f).heightIn(min = 112.dp),
+                        background = cardBrush,
+                        highlight = lightEdge,
+                        shadow = deepEdge,
+                        accent = accent,
+                        ink = ink,
+                        muted = muted,
+                        onClick = onOpenCredentials,
+                    )
                 }
             }
         }
@@ -745,6 +663,62 @@ private fun TactileSurface(
 }
 
 @Composable
+private fun NeomorphicTile(
+    title: String,
+    detail: String?,
+    symbol: String,
+    modifier: Modifier = Modifier,
+    background: Brush,
+    highlight: Color,
+    shadow: Color,
+    accent: Color,
+    ink: Color,
+    muted: Color,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val elevation by animateDpAsState(if (pressed) 2.dp else 12.dp, tween(130), label = "tile-elevation")
+    val pressOffset by animateDpAsState(if (pressed) 2.dp else 0.dp, tween(130), label = "tile-press")
+    val shape = RoundedCornerShape(26.dp)
+    Row(
+        modifier = modifier
+            .offset(y = pressOffset)
+            .shadow(elevation, shape, clip = false)
+            .background(background, shape)
+            .border(
+                1.dp,
+                if (pressed) shadow.copy(alpha = 0.52f) else highlight.copy(alpha = 0.72f),
+                shape,
+            )
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 17.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(15.dp),
+    ) {
+        Box(
+            modifier = Modifier.size(48.dp)
+                .shadow(if (pressed) 1.dp else 5.dp, CircleShape, clip = false)
+                .background(background, CircleShape)
+                .border(1.dp, highlight.copy(alpha = 0.65f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(symbol, color = accent, fontSize = 25.sp, fontWeight = FontWeight.Medium)
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(title, color = ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (detail != null) {
+                Text(detail, color = muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Text("›", color = accent, fontSize = 27.sp, fontWeight = FontWeight.Light)
+    }
+}
+
+@Composable
 private fun TactileConnectionSwitch(
     active: Boolean,
     busy: Boolean,
@@ -755,72 +729,82 @@ private fun TactileConnectionSwitch(
     shadow: Color,
     onClick: () -> Unit,
 ) {
-    val thumbPosition by animateDpAsState(
-        targetValue = if (active) 86.dp else 6.dp,
-        animationSpec = tween(durationMillis = 240),
-        label = "connection-switch-position",
+    val transition = rememberInfiniteTransition(label = "connection-ring")
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (busy) 1500 else 4200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "ring-rotation",
     )
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val thumbDepth by animateDpAsState(if (pressed) 3.dp else 9.dp, tween(100), label = "switch-thumb-depth")
-    val trackDepth by animateDpAsState(if (pressed) 3.dp else 10.dp, tween(100), label = "switch-track-depth")
-    val trackShape = RoundedCornerShape(50)
+    val depth by animateDpAsState(if (pressed) 2.dp else 13.dp, tween(120), label = "power-depth")
+    val scaleDepth by animateDpAsState(if (pressed) 1.dp else 6.dp, tween(120), label = "power-inner-depth")
     Box(
-        modifier = Modifier
-            .width(164.dp)
-            .height(78.dp)
-            .shadow(trackDepth, trackShape, clip = false)
-            .background(surface, trackShape)
-            .border(1.dp, highlight.copy(alpha = 0.82f), trackShape)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Switch, onClick = onClick),
-        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier.size(236.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.fillMaxSize().padding(5.dp)) {
-            drawRoundRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(shadow.copy(alpha = 0.72f), surface, highlight.copy(alpha = 0.35f)),
-                    start = Offset(0f, size.height),
-                    end = Offset(size.width, 0f),
-                ),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
+        Canvas(Modifier.fillMaxSize()) {
+            drawCircle(
+                color = shadow.copy(alpha = 0.24f),
+                style = Stroke(width = 5.dp.toPx()),
+                radius = size.minDimension / 2f - 4.dp.toPx(),
             )
-            drawRoundRect(
-                color = shadow.copy(alpha = 0.3f),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
-                style = Stroke(width = 1.dp.toPx()),
+            drawArc(
+                brush = Brush.sweepGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.08f),
+                        accent.copy(alpha = 0.34f),
+                        Color(0xFFB7FFF0),
+                        accent,
+                        accent.copy(alpha = 0.08f),
+                    ),
+                ),
+                startAngle = rotation,
+                sweepAngle = 292f,
+                useCenter = false,
+                style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round),
+                topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
+                size = androidx.compose.ui.geometry.Size(size.width - 8.dp.toPx(), size.height - 8.dp.toPx()),
             )
         }
         Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .offset(x = thumbPosition)
-                .size(66.dp)
-                .shadow(thumbDepth, CircleShape, clip = false)
-                .background(surface, CircleShape)
-                .border(1.dp, highlight, CircleShape),
+            modifier = Modifier.size(178.dp)
+                .shadow(depth, CircleShape, clip = false)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(highlight.copy(alpha = 0.9f), surface, shadow.copy(alpha = 0.22f)),
+                        start = Offset(0f, 0f),
+                        end = Offset(178.dp.toPx(), 178.dp.toPx()),
+                    ),
+                    CircleShape,
+                )
+                .border(1.dp, highlight.copy(alpha = 0.88f), CircleShape)
+                .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Switch, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.fillMaxSize().padding(5.dp)) {
-                drawCircle(
-                    brush = Brush.linearGradient(
-                        colors = listOf(highlight, surface, shadow.copy(alpha = 0.24f)),
-                        start = Offset(size.width * 0.2f, 0f),
-                        end = Offset(size.width * 0.8f, size.height),
-                    ),
-                )
-                drawCircle(
-                    color = shadow.copy(alpha = 0.28f),
-                    style = Stroke(width = 1.dp.toPx()),
-                )
-            }
-            if (busy) {
-                Text("…", color = accent, fontSize = 28.sp, fontWeight = FontWeight.Medium)
-            } else {
+            Box(
+                modifier = Modifier.size(132.dp)
+                    .shadow(scaleDepth, CircleShape, clip = false)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(surface, shadow.copy(alpha = 0.12f), surface),
+                            start = Offset(0f, 0f),
+                            end = Offset(132.dp.toPx(), 132.dp.toPx()),
+                        ),
+                        CircleShape,
+                    )
+                    .border(1.dp, highlight.copy(alpha = 0.62f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     imageVector = Icons.Filled.PowerSettingsNew,
-                    contentDescription = null,
-                    tint = if (active) accent else accent.copy(alpha = 0.78f),
-                    modifier = Modifier.size(29.dp),
+                    contentDescription = if (active) "Отключить VPN" else "Подключить VPN",
+                    tint = if (active || busy) accent else accent.copy(alpha = 0.82f),
+                    modifier = Modifier.size(48.dp),
                 )
             }
         }
