@@ -184,185 +184,162 @@ fun HomeScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         Canvas(Modifier.fillMaxSize()) {
-            drawRect(
-                Brush.verticalGradient(
-                    0f to Color(0xFF05090B),
-                    0.42f to Color(0xFF11191B),
-                    1f to Color(0xFF030607),
-                ),
-            )
+            drawRect(Color(0xFF080F10))
             drawCircle(
                 Brush.radialGradient(
-                    listOf(Color(0xFF315D59).copy(alpha = 0.19f), Color(0xFF142322).copy(alpha = 0.07f), Color.Transparent),
-                    center = Offset(size.width * 0.5f, size.height * 0.34f),
-                    radius = size.width * 0.82f,
+                    listOf(Color(0xFF286B62).copy(alpha = 0.30f), Color(0xFF14332F).copy(alpha = 0.12f), Color.Transparent),
+                    center = Offset(size.width * 0.82f, size.height * 0.10f),
+                    radius = size.width * 0.95f,
                 ),
-                radius = size.width * 0.82f,
-                center = Offset(size.width * 0.5f, size.height * 0.34f),
+                radius = size.width * 0.95f,
+                center = Offset(size.width * 0.82f, size.height * 0.10f),
             )
-            drawRect(
-                Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    0.72f to Color(0xFF020506).copy(alpha = 0.12f),
-                    1f to Color(0xFF020405).copy(alpha = 0.7f),
-                ),
+            drawCircle(
+                Color(0xFF1D4B45).copy(alpha = 0.13f),
+                radius = size.width * 0.55f,
+                center = Offset(size.width * 0.05f, size.height * 0.78f),
             )
         }
 
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(15.dp),
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text("SHOD", color = Color(0xFFE7EFED), fontSize = 31.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.2.sp)
-                    Text("Свобода в сети", color = Color(0xFF91A6A2), fontSize = 13.sp, letterSpacing = 0.5.sp)
-                }
-                headerActions?.let { Row(content = it) }
-            }
-
-            Card(
-                modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { showServerDialog = true },
-                shape = RoundedCornerShape(17.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                border = BorderStroke(1.dp, Color(0xFF9BB5AF).copy(alpha = 0.22f)),
-            ) {
+            Column(modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Brush.linearGradient(listOf(Color(0xFF253231), Color(0xFF111A1C), Color(0xFF0A1012))))
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                        Text("СЕРВЕР", color = Color(0xFF91AAA4), fontSize = 10.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.SemiBold)
-                        Text(activeServerName, color = Color(0xFFE3EBE8), fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier.size(46.dp).background(Color(0xFF17312F), RoundedCornerShape(14.dp)).border(1.dp, Color(0xFF4D8F83), RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("S", color = Color(0xFF9BE5D5), fontSize = 29.sp, fontWeight = FontWeight.Black, letterSpacing = (-2).sp)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text("SHOD", color = Color(0xFFF0F7F4), fontSize = 25.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.8.sp)
+                            Text("СВОБОДА В СЕТИ", color = Color(0xFF8FB7AD), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.7.sp)
+                        }
                     }
-                    Text("›", color = Color(0xFF9CCFC3), fontSize = 32.sp, lineHeight = 32.sp)
+                    headerActions?.let { Row(content = it) }
                 }
-            }
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(25.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                border = BorderStroke(1.dp, Color(0xFF9CBDB4).copy(alpha = 0.27f)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color(0xFF1D2A2A), Color(0xFF10191B), Color(0xFF080E10))))
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(Color(0xFF142321), RoundedCornerShape(16.dp))
+                        .border(1.dp, Color(0xFF47766E).copy(alpha = 0.75f), RoundedCornerShape(16.dp))
+                        .clickable(role = Role.Button) { showServerDialog = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Canvas(Modifier.fillMaxWidth().height(330.dp)) {
-                        drawCircle(
-                            Brush.radialGradient(
-                                listOf(Color(0xFF5DA99A).copy(alpha = if (connected) 0.19f else 0.10f), Color.Transparent),
-                                center = Offset(size.width / 2f, size.height * 0.46f),
-                                radius = size.minDimension * 0.66f,
-                            ),
-                            radius = size.minDimension * 0.66f,
-                            center = Offset(size.width / 2f, size.height * 0.46f),
-                        )
-                        drawLine(Color(0xFFB5D1C8).copy(alpha = 0.10f), Offset(24.dp.toPx(), 0f), Offset(size.width - 24.dp.toPx(), 0f), 1.dp.toPx())
+                    Box(Modifier.size(38.dp).background(Color(0xFF24443E), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                        Text("⌁", color = Color(0xFF9DE5D4), fontSize = 25.sp)
                     }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("ТЕКУЩИЙ СЕРВЕР", color = Color(0xFF8EAAA3), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                        Text(activeServerName, color = Color(0xFFEAF4F0), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text("ИЗМЕНИТЬ  ›", color = Color(0xFF9BE5D5), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(
+                        Brush.linearGradient(listOf(Color(0xFF1B3934), Color(0xFF102321), Color(0xFF101A1B))),
+                        RoundedCornerShape(24.dp),
+                    ).border(1.dp, Color(0xFF56877D), RoundedCornerShape(24.dp)).padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Box(Modifier.size(7.dp).background(if (connected) Color(0xFF73E0B8) else Color(0xFFDAA66C), RoundedCornerShape(50)))
+                            Text(
+                                when {
+                                    stopping -> "ЗАВЕРШЕНИЕ"
+                                    connecting -> "ПОДКЛЮЧЕНИЕ"
+                                    connected -> "ЗАЩИЩЁННЫЙ КАНАЛ"
+                                    autoPausedForWifi -> "ОЖИДАНИЕ СЕТИ"
+                                    else -> "КАНАЛ НЕ АКТИВЕН"
+                                },
+                                color = Color(0xFFB7D2CA), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp,
+                            )
+                        }
+                        Text(
+                            when {
+                                stopping -> "Отключение"
+                                connecting -> "Устанавливаем связь"
+                                connected -> "Вы в сети"
+                                autoPausedForWifi -> "Нет Wi-Fi"
+                                else -> "Связь свободна"
+                            },
+                            color = Color(0xFFF2F8F5), fontSize = 23.sp, fontWeight = FontWeight.Bold, lineHeight = 27.sp,
+                        )
+                        Text(
+                            when {
+                                stopping -> "Завершаем работу туннеля"
+                                connecting -> "Создаём защищённый канал"
+                                connected -> "Трафик проходит через Shod"
+                                autoPausedForWifi -> "Соединение возобновится автоматически"
+                                else -> "Запустите защищённое соединение"
+                            },
+                            color = Color(0xFFA8C1B9), fontSize = 11.sp, lineHeight = 16.sp,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier.size(104.dp).background(Color(0xFF0D1A19), RoundedCornerShape(22.dp))
+                            .border(1.5.dp, Color(0xFF75CDB8), RoundedCornerShape(22.dp))
+                            .clickable(enabled = !connecting && !stopping, role = Role.Button, onClick = onToggleConnection),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(if (connecting || stopping) "…" else "⏻", color = Color(0xFFA2F0DC), fontSize = 39.sp, lineHeight = 42.sp, fontWeight = FontWeight.Light)
+                            Text(if (connected) "ОТКЛЮЧИТЬ" else "ВКЛЮЧИТЬ", color = Color(0xFFA2F0DC), fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth().background(Color(0xFF111D1D), RoundedCornerShape(19.dp))
+                        .border(1.dp, Color(0xFF385C56), RoundedCornerShape(19.dp)).padding(17.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("ТРАФИК", color = Color(0xFF9FC4B9), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.7.sp)
+                        Text("СТАТИСТИКА", color = Color(0xFF63877F), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    }
+                    Text(statsText, color = Color(0xFFE6F2ED), fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 22.sp)
+                    Box(Modifier.fillMaxWidth().height(3.dp).background(Color(0xFF263B37), RoundedCornerShape(5.dp))) {
+                        Box(Modifier.fillMaxWidth(if (connected) 0.72f else 0.16f).height(3.dp).background(Color(0xFF73CDB7), RoundedCornerShape(5.dp)))
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.weight(1f).background(Color(0xFF172A27), RoundedCornerShape(18.dp))
+                            .border(1.dp, Color(0xFF47756A), RoundedCornerShape(18.dp))
+                            .clickable(role = Role.Button, onClick = onOpenCredentials).padding(15.dp),
                         verticalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
-                        HeroConnectionControl(
-                            active = connected,
-                            busy = connecting || stopping,
-                            enabled = !connecting && !stopping,
-                            onClick = onToggleConnection,
-                        )
-                        Text(
-                            when {
-                                stopping -> "Остановка"
-                                connecting -> "Подключение"
-                                connected -> "Подключено"
-                                autoPausedForWifi -> "Ожидание сети"
-                                else -> "Отключено"
-                            },
-                            color = if (connected) Color(0xFF9BE0D0) else Color(0xFFE4ECE9),
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = 0.3.sp,
-                        )
-                        Text(
-                            when {
-                                stopping -> "Завершаем соединение"
-                                connecting -> "Устанавливаем защищённый канал"
-                                connected -> "Защищённое соединение активно"
-                                autoPausedForWifi -> "Подключение возобновится при доступе к Wi-Fi"
-                                else -> "Нажмите, чтобы подключиться"
-                            },
-                            color = Color(0xFF91A29F),
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                        )
+                        Text("01", color = Color(0xFF75B9A8), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        Text("Хеши и авторизация", color = Color(0xFFF0F7F4), fontSize = 14.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
+                        Text("Настройки доступа  ↗", color = Color(0xFF9CCFC1), fontSize = 10.sp, fontWeight = FontWeight.Medium)
                     }
-                }
-            }
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(17.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                border = BorderStroke(1.dp, Color(0xFF91A9A3).copy(alpha = 0.18f)),
-            ) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .background(Brush.linearGradient(listOf(Color(0xFF1B2728), Color(0xFF0B1214))))
-                        .padding(horizontal = 17.dp, vertical = 15.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("ТРАФИК", color = Color(0xFF91AAA4), fontSize = 10.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.SemiBold)
-                    Text(statsText, color = Color(0xFFE2EBE8), fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 22.sp)
-                }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Card(
-                    modifier = Modifier.weight(1f).clickable(role = Role.Button, onClick = onOpenCredentials),
-                    shape = RoundedCornerShape(17.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                    border = BorderStroke(1.dp, Color(0xFF91A9A3).copy(alpha = 0.2f)),
-                ) {
                     Column(
-                        Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF202D2D), Color(0xFF0C1315)))).padding(15.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f).background(Color(0xFF172A27), RoundedCornerShape(18.dp))
+                            .border(1.dp, Color(0xFF47756A), RoundedCornerShape(18.dp))
+                            .clickable(role = Role.Button) { showWorkerDialog = true }.padding(15.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
-                        Text("ХЕШИ И АВТОРИЗАЦИЯ", color = Color(0xFF9CB8B0), fontSize = 9.sp, letterSpacing = 0.8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("Параметры доступа", color = Color(0xFFE0E9E6), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Text("›", color = Color(0xFF8DC9BA), fontSize = 25.sp, lineHeight = 25.sp)
+                        Text("02", color = Color(0xFF75B9A8), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        Text("Мощность", color = Color(0xFFF0F7F4), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("$workersPerHash потоков  ↗", color = Color(0xFF9CCFC1), fontSize = 10.sp, fontWeight = FontWeight.Medium)
                     }
                 }
-                Card(
-                    modifier = Modifier.weight(1f).clickable(role = Role.Button) { showWorkerDialog = true },
-                    shape = RoundedCornerShape(17.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                    border = BorderStroke(1.dp, Color(0xFF91A9A3).copy(alpha = 0.2f)),
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF202D2D), Color(0xFF0C1315)))).padding(15.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("МОЩНОСТЬ", color = Color(0xFF9CB8B0), fontSize = 9.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold)
-                        Text("$workersPerHash потоков", color = Color(0xFFE0E9E6), fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                        Text("›", color = Color(0xFF8DC9BA), fontSize = 25.sp, lineHeight = 25.sp)
-                    }
-                }
+                Spacer(Modifier.height(8.dp))
             }
-            Spacer(Modifier.height(6.dp))
         }
     }
 
