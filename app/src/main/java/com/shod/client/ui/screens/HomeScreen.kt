@@ -252,7 +252,7 @@ fun HomeScreen(
                     }
                 }
 
-                BoxWithConstraints(
+                Box(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 390.dp).background(
                         Brush.linearGradient(listOf(Color(0xFF1A302D), Color(0xFF101B1B), Color(0xFF0B1213))),
                         RoundedCornerShape(30.dp),
