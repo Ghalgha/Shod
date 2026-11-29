@@ -2,28 +2,18 @@ package com.shod.client.ui.screens
 
 import com.shod.client.ui.components.appSectionCardColor
 import com.shod.client.ui.components.appSectionCardBorderColor
-import com.shod.client.ui.components.metalPanelBase
-import com.shod.client.ui.components.metalProtrusion
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.shadow
-import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
@@ -36,8 +26,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
@@ -47,8 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,8 +55,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
@@ -707,205 +691,6 @@ fun HomeScreen(
     }
 }
 
-
-@Composable
-private fun NeomorphicSurface(
-    background: Color,
-    highlight: Color,
-    shadow: Color,
-    modifier: Modifier = Modifier,
-    cornerRadius: androidx.compose.ui.unit.Dp = 22.dp,
-    contentPadding: androidx.compose.ui.unit.Dp = 16.dp,
-    content: @Composable () -> Unit,
-) {
-    val shape = RoundedCornerShape(cornerRadius)
-    Box(
-        modifier = modifier
-            .shadow(12.dp, shape, clip = false)
-            .background(background, shape)
-            .border(1.dp, highlight.copy(alpha = 0.82f), shape)
-            .padding(contentPadding),
-    ) {
-        content()
-    }
-}
-
-@Composable
-private fun NeomorphicInset(
-    background: Color,
-    highlight: Color,
-    shadow: Color,
-    modifier: Modifier = Modifier,
-    cornerRadius: androidx.compose.ui.unit.Dp = 18.dp,
-    contentPadding: androidx.compose.ui.unit.Dp = 12.dp,
-    content: @Composable () -> Unit,
-) {
-    val shape = RoundedCornerShape(cornerRadius)
-    Box(
-        modifier = modifier
-            .shadow(3.dp, shape, clip = false)
-            .background(background, shape)
-            .border(1.dp, shadow.copy(alpha = 0.34f), shape)
-            .padding(contentPadding),
-        contentAlignment = Alignment.Center,
-    ) {
-        content()
-    }
-}
-
-@Composable
-private fun NeomorphicActionRow(
-    title: String,
-    subtitle: String,
-    symbol: String,
-    ink: Color,
-    muted: Color,
-    accent: Color,
-    background: Color,
-    highlight: Color,
-    shadow: Color,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val lift by animateDpAsState(if (pressed) 2.dp else 8.dp, tween(110), label = "action-lift")
-    val pressOffset by animateDpAsState(if (pressed) 2.dp else 0.dp, tween(110), label = "action-offset")
-    Row(
-        modifier = Modifier.fillMaxWidth()
-            .offset(y = pressOffset)
-            .shadow(lift, RoundedCornerShape(18.dp), clip = false)
-            .background(background, RoundedCornerShape(18.dp))
-            .border(1.dp, if (pressed) shadow.copy(alpha = 0.42f) else highlight.copy(alpha = 0.78f), RoundedCornerShape(18.dp))
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 17.dp, vertical = 15.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        NeomorphicInset(
-            background = background,
-            highlight = highlight,
-            shadow = shadow,
-            modifier = Modifier.size(44.dp),
-            cornerRadius = 14.dp,
-        ) {
-            Text(symbol, color = accent, fontSize = 23.sp, fontWeight = FontWeight.Medium)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, color = ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, color = muted, fontSize = 12.sp)
-        }
-        Text("›", color = accent, fontSize = 28.sp, fontWeight = FontWeight.Light)
-    }
-}
-
-@Composable
-private fun TactileSurface(
-    background: Color,
-    highlight: Color,
-    shadow: Color,
-    modifier: Modifier = Modifier,
-    cornerRadius: androidx.compose.ui.unit.Dp = 20.dp,
-    contentPadding: androidx.compose.ui.unit.Dp = 16.dp,
-    onClick: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val elevation by animateDpAsState(if (pressed) 2.dp else 11.dp, tween(120), label = "surface-elevation")
-    val offsetY by animateDpAsState(if (pressed) 2.dp else 0.dp, tween(120), label = "surface-offset")
-    val shape = RoundedCornerShape(cornerRadius)
-    Box(
-        modifier = modifier.offset(y = offsetY)
-            .shadow(elevation, shape, clip = false)
-            .background(background, shape)
-            .border(1.dp, if (pressed) shadow.copy(alpha = 0.48f) else highlight.copy(alpha = 0.86f), shape)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(contentPadding),
-    ) { content() }
-}
-
-@Composable
-private fun TactileConnectionSwitch(
-    active: Boolean,
-    busy: Boolean,
-    enabled: Boolean,
-    accent: Color,
-    surface: Color,
-    highlight: Color,
-    shadow: Color,
-    onClick: () -> Unit,
-) {
-    val thumbPosition by animateDpAsState(
-        targetValue = if (active) 86.dp else 6.dp,
-        animationSpec = tween(durationMillis = 240),
-        label = "connection-switch-position",
-    )
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val thumbDepth by animateDpAsState(if (pressed) 3.dp else 9.dp, tween(100), label = "switch-thumb-depth")
-    val trackDepth by animateDpAsState(if (pressed) 3.dp else 10.dp, tween(100), label = "switch-track-depth")
-    val trackShape = RoundedCornerShape(50)
-    Box(
-        modifier = Modifier
-            .width(164.dp)
-            .height(78.dp)
-            .shadow(trackDepth, trackShape, clip = false)
-            .background(surface, trackShape)
-            .border(1.dp, highlight.copy(alpha = 0.82f), trackShape)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Switch, onClick = onClick),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Canvas(Modifier.fillMaxSize().padding(5.dp)) {
-            drawRoundRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(shadow.copy(alpha = 0.72f), surface, highlight.copy(alpha = 0.35f)),
-                    start = Offset(0f, size.height),
-                    end = Offset(size.width, 0f),
-                ),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
-            )
-            drawRoundRect(
-                color = shadow.copy(alpha = 0.3f),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
-                style = Stroke(width = 1.dp.toPx()),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .offset(x = thumbPosition)
-                .size(66.dp)
-                .shadow(thumbDepth, CircleShape, clip = false)
-                .background(surface, CircleShape)
-                .border(1.dp, highlight, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(Modifier.fillMaxSize().padding(5.dp)) {
-                drawCircle(
-                    brush = Brush.linearGradient(
-                        colors = listOf(highlight, surface, shadow.copy(alpha = 0.24f)),
-                        start = Offset(size.width * 0.2f, 0f),
-                        end = Offset(size.width * 0.8f, size.height),
-                    ),
-                )
-                drawCircle(
-                    color = shadow.copy(alpha = 0.28f),
-                    style = Stroke(width = 1.dp.toPx()),
-                )
-            }
-            if (busy) {
-                Text("…", color = accent, fontSize = 28.sp, fontWeight = FontWeight.Medium)
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.PowerSettingsNew,
-                    contentDescription = null,
-                    tint = if (active) accent else accent.copy(alpha = 0.78f),
-                    modifier = Modifier.size(29.dp),
-                )
-            }
-        }
-    }
-}
 
 private suspend fun importServerLink(
     settingsStore: SettingsStore,
