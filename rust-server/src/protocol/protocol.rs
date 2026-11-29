@@ -6245,7 +6245,7 @@ mod tests {
     #[test]
     fn test_stream_descriptor_tracking_and_no_leak_on_reconnect_and_teardown() {
         use crate::tun_device::RouteTable;
-        let ip = [10, 66, 67, 10];
+        let ip = [10, 80, 0, 10];
         let mut table = RouteTable::new();
 
         assert!(table.register(ip, 101, 1, 1, 0));
