@@ -1,180 +1,144 @@
 package com.shod.client.ui.components
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.matchParentSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.geometry.Size
-import com.shod.client.R
 
-class WeatheredPlateShape(
-    private val raisedCenter: Boolean = false,
-) : Shape {
-    override fun createOutline(
-        size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density,
-    ): Outline {
-        val w = size.width
-        val h = size.height
-        val path = Path().apply {
-            if (raisedCenter) {
-                moveTo(w * 0.055f, h * 0.22f)
-                lineTo(w * 0.055f, h * 0.13f)
-                lineTo(w * 0.12f, h * 0.075f)
-                lineTo(w * 0.30f, h * 0.075f)
-                lineTo(w * 0.37f, h * 0.015f)
-                lineTo(w * 0.63f, h * 0.015f)
-                lineTo(w * 0.70f, h * 0.075f)
-                lineTo(w * 0.88f, h * 0.075f)
-                lineTo(w * 0.945f, h * 0.13f)
-                lineTo(w * 0.945f, h * 0.22f)
-            } else {
-                moveTo(w * 0.055f, h * 0.045f)
-                lineTo(w * 0.94f, h * 0.045f)
-                lineTo(w * 0.985f, h * 0.14f)
-                lineTo(w * 0.985f, h * 0.84f)
-                lineTo(w * 0.94f, h * 0.955f)
-                lineTo(w * 0.065f, h * 0.955f)
-                lineTo(w * 0.015f, h * 0.84f)
-                lineTo(w * 0.015f, h * 0.16f)
-            }
-            if (raisedCenter) {
-                lineTo(w * 0.945f, h * 0.86f)
-                lineTo(w * 0.91f, h * 0.94f)
-                lineTo(w * 0.09f, h * 0.94f)
-                lineTo(w * 0.055f, h * 0.86f)
-            }
-            close()
-        }
-        return Outline.Generic(path)
-    }
-}
-
-@Composable
-fun WeatheredMetalBackdrop(modifier: Modifier = Modifier) {
-    Box(modifier = modifier) {
-        Image(
-            painter = painterResource(R.drawable.shod_weathered_steel),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Image(
-            painter = painterResource(R.drawable.shod_ruins),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxSize()
-                .alpha(0.54f),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color(0xFF05090B).copy(alpha = 0.30f),
-                        0.38f to Color(0xFF080D0F).copy(alpha = 0.52f),
-                        1f to Color(0xFF030607).copy(alpha = 0.82f),
-                    ),
+/**
+ * Draws a single continuous gunmetal chassis. The surface is intentionally
+ * rendered in Compose rather than supplied as a flattened bitmap.
+ */
+fun Modifier.metalPanelBase(): Modifier = this
+    .clip(RoundedCornerShape(18.dp))
+    .drawBehind {
+        val radius = CornerRadius(18.dp.toPx())
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFF687176),
+                    Color(0xFF343B3F),
+                    Color(0xFF202629),
+                    Color(0xFF454D51),
                 ),
-        )
-    }
-}
-
-@Composable
-fun WeatheredMetalPlate(
-    modifier: Modifier = Modifier,
-    shape: Shape = WeatheredPlateShape(),
-    onClick: (() -> Unit)? = null,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 15.dp),
-    content: @Composable BoxScope.() -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val elevation by animateDpAsState(
-        targetValue = if (pressed) 1.dp else 9.dp,
-        animationSpec = tween(130),
-        label = "metal-plate-depth",
-    )
-    val pressOffset by animateDpAsState(
-        targetValue = if (pressed) 1.5.dp else 0.dp,
-        animationSpec = tween(130),
-        label = "metal-plate-press",
-    )
-    Box(
-        modifier = modifier
-            .offset(y = pressOffset)
-            .shadow(elevation, shape, clip = false)
-            .clip(shape)
-            .border(1.dp, Color(0xFF9EADAD).copy(alpha = if (pressed) 0.26f else 0.58f), shape)
-            .then(
-                if (onClick == null) Modifier
-                else Modifier.clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onClick,
-                ),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height),
             ),
-    ) {
-        Image(
-            painter = painterResource(R.drawable.shod_weathered_steel),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.matchParentSize(),
+            cornerRadius = radius,
         )
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xFF11191B).copy(alpha = 0.36f),
-                            Color(0xFF0A1113).copy(alpha = 0.66f),
-                            Color(0xFF05090B).copy(alpha = 0.72f),
-                        ),
-                    ),
+        drawRoundRect(
+            color = Color(0xFFB7C0C2).copy(alpha = 0.42f),
+            topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
+            size = Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()),
+            cornerRadius = CornerRadius(17.dp.toPx()),
+            style = Stroke(width = 1.dp.toPx()),
+        )
+        drawRoundRect(
+            color = Color(0xFF080C0E).copy(alpha = 0.82f),
+            topLeft = Offset(5.dp.toPx(), 5.dp.toPx()),
+            size = Size(size.width - 10.dp.toPx(), size.height - 10.dp.toPx()),
+            cornerRadius = CornerRadius(14.dp.toPx()),
+            style = Stroke(width = 1.dp.toPx()),
+        )
+
+        // Fine brushed-metal grain, kept subtle so it reads as material,
+        // not as a decorative pattern behind the controls.
+        val grainColor = Color(0xFFD8DEDF).copy(alpha = 0.055f)
+        for (i in 0..42) {
+            val y = 12.dp.toPx() + (size.height - 24.dp.toPx()) * i / 43f
+            val startX = 12.dp.toPx() + ((i * 37) % 29).dp.toPx()
+            val length = (size.width * (0.18f + ((i * 13) % 31) / 100f)).coerceAtLeast(8.dp.toPx())
+            drawLine(
+                color = grainColor,
+                start = Offset(startX, y),
+                end = Offset((startX + length).coerceAtMost(size.width - 12.dp.toPx()), y - 0.35.dp.toPx()),
+                strokeWidth = 0.45.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+        }
+
+        // Recessed fasteners in the four corners.
+        val boltInset = 12.dp.toPx()
+        val boltRadius = 2.5.dp.toPx()
+        listOf(
+            Offset(boltInset, boltInset),
+            Offset(size.width - boltInset, boltInset),
+            Offset(boltInset, size.height - boltInset),
+            Offset(size.width - boltInset, size.height - boltInset),
+        ).forEach { center ->
+            drawCircle(Color(0xFF111719), boltRadius + 1.4.dp.toPx(), center + Offset(0f, 1.dp.toPx()))
+            drawCircle(
+                Brush.linearGradient(
+                    listOf(Color(0xFFB9C1C3), Color(0xFF465055), Color(0xFF20272A)),
+                    start = center,
+                    end = center + Offset(boltRadius * 2, boltRadius * 2),
                 ),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(contentPadding),
-            content = content,
-        )
+                boltRadius,
+                center,
+            )
+            drawLine(
+                Color(0xFF171D20),
+                center + Offset(-1.1.dp.toPx(), 0f),
+                center + Offset(1.1.dp.toPx(), 0f),
+                0.8.dp.toPx(),
+            )
+        }
     }
-}
+
+/** A raised section machined from the same gunmetal as the main chassis. */
+fun Modifier.metalProtrusion(): Modifier = this
+    .clip(RoundedCornerShape(12.dp))
+    .drawBehind {
+        val radius = CornerRadius(12.dp.toPx())
+        drawRoundRect(
+            color = Color(0xFF101619).copy(alpha = 0.88f),
+            topLeft = Offset(0f, 2.dp.toPx()),
+            size = Size(size.width, size.height),
+            cornerRadius = radius,
+        )
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFF899296),
+                    Color(0xFF596267),
+                    Color(0xFF3B4448),
+                    Color(0xFF667075),
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, size.height),
+            ),
+            topLeft = Offset(0f, 0f),
+            size = Size(size.width, size.height - 2.dp.toPx()),
+            cornerRadius = radius,
+        )
+        drawRoundRect(
+            color = Color(0xFFD7DEDF).copy(alpha = 0.55f),
+            topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
+            size = Size(size.width - 2.dp.toPx(), size.height - 4.dp.toPx()),
+            cornerRadius = CornerRadius(11.dp.toPx()),
+            style = Stroke(width = 0.8.dp.toPx()),
+        )
+        drawLine(
+            color = Color(0xFF111719).copy(alpha = 0.9f),
+            start = Offset(10.dp.toPx(), size.height - 2.4.dp.toPx()),
+            end = Offset(size.width - 10.dp.toPx(), size.height - 2.4.dp.toPx()),
+            strokeWidth = 1.dp.toPx(),
+        )
+        for (i in 0..8) {
+            val x = 10.dp.toPx() + (size.width - 20.dp.toPx()) * i / 9f
+            drawLine(
+                color = Color(0xFFE0E5E6).copy(alpha = 0.09f),
+                start = Offset(x, 4.dp.toPx()),
+                end = Offset(x + 3.dp.toPx(), 4.dp.toPx()),
+                strokeWidth = 0.6.dp.toPx(),
+            )
+        }
+    }

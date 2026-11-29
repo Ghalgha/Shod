@@ -2,22 +2,17 @@ package com.shod.client.ui.screens
 
 import com.shod.client.ui.components.appSectionCardColor
 import com.shod.client.ui.components.appSectionCardBorderColor
-import com.shod.client.ui.components.WeatheredMetalBackdrop
-import com.shod.client.ui.components.WeatheredMetalPlate
-import com.shod.client.ui.components.WeatheredPlateShape
+import com.shod.client.ui.components.metalPanelBase
+import com.shod.client.ui.components.metalProtrusion
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -81,7 +76,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
@@ -159,6 +153,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val headerActions = LocalHeaderActions.current
+    val statsText by TunnelManager.stats.collectAsState()
     val userFacingError by TunnelManager.userFacingError.collectAsState()
     val ownerMode by settingsStore.uiOwnerMode.collectAsState(initial = false)
     val occupiedProfiles by settingsStore.occupiedProfiles.collectAsState(initial = emptySet())
@@ -180,177 +175,199 @@ fun HomeScreen(
     val activeServerName = profileNames[activeProfile]
         ?.takeIf { it.isNotBlank() }
         ?: if (activeProfile in occupiedProfiles) defaultProfileName(activeProfile) else "Сервер не выбран"
-    Box(modifier = modifier.fillMaxSize()) {
-        WeatheredMetalBackdrop(Modifier.fillMaxSize())
-
+    val darkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val page = if (darkSurface) Color(0xFF252B31) else Color(0xFFE8EDF1)
+    val raised = page
+    val lightEdge = if (darkSurface) Color(0xFF3B444D) else Color(0xFFFFFFFF)
+    val deepEdge = if (darkSurface) Color(0xFF151A1F) else Color(0xFFC5CED6)
+    val ink = if (darkSurface) Color(0xFFEAF0F3) else Color(0xFF27343D)
+    val muted = if (darkSurface) Color(0xFFA3B0B8) else Color(0xFF75838C)
+    val accent = if (darkSurface) Color(0xFF83D1C4) else Color(0xFF438F86)
+    val statusText = when {
+        stopping -> "Отключение"
+        connecting -> "Подключение"
+        connected -> "Защищено"
+        autoPausedForWifi -> "Ожидание сети"
+        else -> "Отключено"
+    }
+    Box(
+        modifier = modifier.fillMaxSize().background(page),
+    ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
+            modifier = Modifier.fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 15.dp, vertical = 8.dp),
+                .padding(horizontal = 22.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().height(42.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                headerActions?.let { Row(content = it) }
-            }
-
             Column(
                 modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                WeatheredMetalPlate(
-                    modifier = Modifier.fillMaxWidth().height(276.dp),
-                    shape = WeatheredPlateShape(raisedCenter = true),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                         Box(
-                            modifier = Modifier.size(158.dp),
+                            modifier = Modifier.size(44.dp)
+                                .shadow(7.dp, RoundedCornerShape(15.dp))
+                                .background(raised, RoundedCornerShape(15.dp))
+                                .border(1.dp, lightEdge.copy(alpha = 0.75f), RoundedCornerShape(15.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Canvas(Modifier.fillMaxSize()) {
-                                val stroke = 5.dp.toPx()
-                                drawCircle(
-                                    color = Color(0xFF11191B).copy(alpha = 0.92f),
-                                    radius = size.minDimension / 2f - stroke,
-                                    style = Stroke(width = stroke),
-                                )
-                                drawCircle(
-                                    color = Color(0xFF8A9B9A).copy(alpha = if (connected) 0.9f else 0.36f),
-                                    radius = size.minDimension / 2f - stroke * 1.65f,
-                                    style = Stroke(width = 1.dp.toPx()),
-                                )
-                                drawArc(
-                                    color = when {
-                                        connected -> Color(0xFF77D7C8)
-                                        connecting || stopping -> Color(0xFFD4A46C)
-                                        else -> Color(0xFF65B9AE).copy(alpha = 0.78f)
-                                    },
-                                    startAngle = -90f,
-                                    sweepAngle = when {
-                                        connected -> 360f
-                                        connecting || stopping -> 150f
-                                        else -> 112f
-                                    },
-                                    useCenter = false,
-                                    style = Stroke(width = stroke, cap = StrokeCap.Round),
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(126.dp)
-                                    .shadow(12.dp, CircleShape, clip = false)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF101719))
-                                    .border(1.dp, Color(0xFF9AAEAA).copy(alpha = 0.55f), CircleShape)
-                                    .clickable(
-                                        enabled = !connecting && !stopping,
-                                        role = Role.Button,
-                                        onClick = onToggleConnection,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(com.shod.client.R.drawable.ic_shod_logo),
-                                    contentDescription = if (connected) "Отключить соединение" else "Подключить соединение",
-                                    tint = if (connected) Color(0xFF8CE0D1) else Color(0xFF9AAEAA),
-                                    modifier = Modifier.size(54.dp),
-                                )
-                            }
+                            Text("S", color = accent, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
                         }
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text("Shod", color = ink, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    headerActions?.let { Row(content = it) }
+                }
 
-                        Spacer(Modifier.height(13.dp))
+                NeomorphicSurface(
+                    background = raised,
+                    highlight = lightEdge,
+                    shadow = deepEdge,
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 30.dp,
+                    contentPadding = 24.dp,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(13.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                Modifier.size(8.dp).background(
+                                    when {
+                                        connected -> accent
+                                        connecting || stopping -> Color(0xFFD59A55)
+                                        else -> muted.copy(alpha = 0.65f)
+                                    },
+                                    RoundedCornerShape(50),
+                                )
+                            )
+                        }
                         Text(
                             when {
-                                stopping -> "Отключение"
-                                connecting -> "Подключение"
-                                connected -> "Подключено"
-                                autoPausedForWifi -> "Ожидание сети"
-                                else -> "Отключено"
+                                stopping -> "Завершаем связь"
+                                connecting -> "Устанавливаем связь"
+                                connected -> "Вы в безопасности"
+                                autoPausedForWifi -> "Ждём сеть"
+                                else -> "Shod отключён"
                             },
-                            color = Color(0xFFE0E9E7),
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            color = ink,
+                            fontSize = 25.sp,
+                            fontWeight = FontWeight.Bold,
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            when {
-                                stopping -> "Завершаем соединение"
-                                connecting -> "Устанавливаем соединение"
-                                connected -> "Защищённое соединение активно"
-                                autoPausedForWifi -> "Ожидание доступной сети Wi-Fi"
-                                else -> "Нажмите, чтобы подключиться"
-                            },
-                            color = Color(0xFFA8B5B3),
-                            fontSize = 13.sp,
+                        Spacer(Modifier.height(5.dp))
+                        TactileConnectionSwitch(
+                            active = connected,
+                            busy = connecting || stopping,
+                            enabled = !connecting && !stopping,
+                            accent = accent,
+                            surface = raised,
+                            highlight = lightEdge,
+                            shadow = deepEdge,
+                            onClick = onToggleConnection,
                         )
                     }
                 }
 
-                WeatheredMetalPlate(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 82.dp),
+                TactileSurface(
+                    background = raised,
+                    highlight = lightEdge,
+                    shadow = deepEdge,
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 20.dp,
+                    contentPadding = 16.dp,
                     onClick = { showServerDialog = true },
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Icon(Icons.Filled.Public, contentDescription = null, tint = Color(0xFF9EB6B2), modifier = Modifier.size(40.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Серверы", color = Color(0xFFE1E9E7), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            Text(activeServerName, color = Color(0xFFA9B7B4), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        NeomorphicInset(
+                            background = page,
+                            highlight = lightEdge,
+                            shadow = deepEdge,
+                            modifier = Modifier.size(48.dp),
+                            cornerRadius = 15.dp,
+                        ) {
+                            Text("◎", color = accent, fontSize = 25.sp)
                         }
-                        Text("›", color = Color(0xFF9BCFC4), fontSize = 32.sp, fontWeight = FontWeight.Light)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                activeServerName,
+                                color = ink,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text("›", color = accent, fontSize = 30.sp, fontWeight = FontWeight.Light)
                     }
                 }
 
-                WeatheredMetalPlate(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 82.dp),
-                    onClick = { showWorkerDialog = true },
+                NeomorphicInset(
+                    background = page,
+                    highlight = lightEdge,
+                    shadow = deepEdge,
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 22.dp,
+                    contentPadding = 18.dp,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Icon(Icons.Filled.Tune, contentDescription = null, tint = Color(0xFF9EB6B2), modifier = Modifier.size(38.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Мощность", color = Color(0xFFE1E9E7), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            Text("$workersPerHash потоков", color = Color(0xFFA9B7B4), fontSize = 14.sp)
-                        }
-                        Text("›", color = Color(0xFF9BCFC4), fontSize = 32.sp, fontWeight = FontWeight.Light)
-                    }
+                    Text(statsText, color = ink, fontSize = 14.sp, lineHeight = 21.sp)
                 }
 
-                WeatheredMetalPlate(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 82.dp),
-                    onClick = onOpenCredentials,
+                NeomorphicSurface(
+                    background = raised,
+                    highlight = lightEdge,
+                    shadow = deepEdge,
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 22.dp,
+                    contentPadding = 0.dp,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Icon(Icons.Filled.Key, contentDescription = null, tint = Color(0xFF9EB6B2), modifier = Modifier.size(38.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Хеши и авторизация", color = Color(0xFFE1E9E7), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Настройки подключения", color = Color(0xFFA9B7B4), fontSize = 14.sp)
-                        }
-                        Text("›", color = Color(0xFF9BCFC4), fontSize = 32.sp, fontWeight = FontWeight.Light)
+                    Column {
+                        NeomorphicActionRow(
+                            title = "Хеши и авторизация",
+                            subtitle = "Настройки подключения",
+                            symbol = "⌘",
+                            ink = ink,
+                            muted = muted,
+                            accent = accent,
+                            background = page,
+                            highlight = lightEdge,
+                            shadow = deepEdge,
+                            onClick = onOpenCredentials,
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 18.dp),
+                            color = deepEdge.copy(alpha = 0.55f),
+                        )
+                        NeomorphicActionRow(
+                            title = "Мощность",
+                            subtitle = "$workersPerHash потоков",
+                            symbol = "◈",
+                            ink = ink,
+                            muted = muted,
+                            accent = accent,
+                            background = page,
+                            highlight = lightEdge,
+                            shadow = deepEdge,
+                            onClick = { showWorkerDialog = true },
+                        )
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
         }
     }
 
