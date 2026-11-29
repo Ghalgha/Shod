@@ -76,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -778,7 +779,7 @@ private fun TactileConnectionSwitch(
                     Brush.linearGradient(
                         colors = listOf(highlight.copy(alpha = 0.9f), surface, shadow.copy(alpha = 0.22f)),
                         start = Offset(0f, 0f),
-                        end = Offset(178.dp.toPx(), 178.dp.toPx()),
+                        end = with(LocalDensity.current) { Offset(178.dp.toPx(), 178.dp.toPx()) },
                     ),
                     CircleShape,
                 )
@@ -793,7 +794,7 @@ private fun TactileConnectionSwitch(
                         Brush.linearGradient(
                             colors = listOf(surface, shadow.copy(alpha = 0.12f), surface),
                             start = Offset(0f, 0f),
-                            end = Offset(132.dp.toPx(), 132.dp.toPx()),
+                            end = with(LocalDensity.current) { Offset(132.dp.toPx(), 132.dp.toPx()) },
                         ),
                         CircleShape,
                     )
