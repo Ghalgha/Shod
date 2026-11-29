@@ -6,6 +6,12 @@ import com.shod.client.ui.components.metalPanelBase
 import com.shod.client.ui.components.metalProtrusion
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -143,10 +149,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val headerActions = LocalHeaderActions.current
-    val activeWorkers by TunnelManager.activeWorkers.collectAsState()
-    val vpnReady by TunnelManager.vpnReady.collectAsState()
     val statsText by TunnelManager.stats.collectAsState()
-    val dnsProfile by TunnelManager.dnsProfile.collectAsState()
     val userFacingError by TunnelManager.userFacingError.collectAsState()
     val ownerMode by settingsStore.uiOwnerMode.collectAsState(initial = false)
     val occupiedProfiles by settingsStore.occupiedProfiles.collectAsState(initial = emptySet())
@@ -168,234 +171,226 @@ fun HomeScreen(
     val activeServerName = profileNames[activeProfile]
         ?.takeIf { it.isNotBlank() }
         ?: if (activeProfile in occupiedProfiles) defaultProfileName(activeProfile) else "Сервер не выбран"
-    val connectionLabel = when {
-        stopping -> "ОСТАНОВКА"
-        connecting -> "УСТАНОВЛЕНИЕ СВЯЗИ"
-        connected -> "ЗАЩИЩЁННОЕ СОЕДИНЕНИЕ АКТИВНО"
-        autoPausedForWifi -> "ОЖИДАНИЕ СЕТИ"
-        else -> "СОЕДИНЕНИЕ ОТКЛЮЧЕНО"
+    val darkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val page = if (darkSurface) Color(0xFF252B31) else Color(0xFFE8EDF1)
+    val raised = page
+    val lightEdge = if (darkSurface) Color(0xFF3B444D) else Color(0xFFFFFFFF)
+    val deepEdge = if (darkSurface) Color(0xFF151A1F) else Color(0xFFC5CED6)
+    val ink = if (darkSurface) Color(0xFFEAF0F3) else Color(0xFF27343D)
+    val muted = if (darkSurface) Color(0xFFA3B0B8) else Color(0xFF75838C)
+    val accent = if (darkSurface) Color(0xFF83D1C4) else Color(0xFF438F86)
+    val statusText = when {
+        stopping -> "Отключение"
+        connecting -> "Подключение"
+        connected -> "Защищено"
+        autoPausedForWifi -> "Ожидание сети"
+        else -> "Отключено"
     }
-    val connectionHint = when {
+    val statusHint = when {
         stopping -> "Завершаем работу туннеля"
         connecting -> "Устанавливаем защищённый канал"
         connected -> "Ваш трафик проходит через Shod"
-        autoPausedForWifi -> "Подключение возобновится при доступе к Wi-Fi"
-        else -> "Нажмите на центральный модуль, чтобы подключиться"
+        autoPausedForWifi -> "Подключение возобновится при появлении сети"
+        else -> "Нажмите на переключатель, чтобы подключиться"
     }
 
-    Box(modifier = modifier.fillMaxSize().background(Color(0xFF0B1112))) {
-        Canvas(Modifier.fillMaxSize()) {
-            drawCircle(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF245B53).copy(alpha = 0.22f), Color.Transparent),
-                    center = Offset(size.width * 0.5f, size.height * 0.12f),
-                    radius = size.maxDimension * 0.72f,
-                ),
-                radius = size.maxDimension * 0.72f,
-                center = Offset(size.width * 0.5f, size.height * 0.12f),
-            )
-        }
-
+    Box(
+        modifier = modifier.fillMaxSize().background(page),
+    ) {
         Column(
             modifier = Modifier.fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 22.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Column(
                 modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Canvas(Modifier.size(42.dp)) {
-                            val mark = Color(0xFF8FE0D0)
-                            val stroke = 5.dp.toPx()
-                            val p = Path().apply {
-                                moveTo(size.width * .18f, size.height * .28f)
-                                lineTo(size.width * .72f, size.height * .12f)
-                                lineTo(size.width * .46f, size.height * .43f)
-                                lineTo(size.width * .78f, size.height * .66f)
-                                lineTo(size.width * .28f, size.height * .86f)
-                                lineTo(size.width * .53f, size.height * .56f)
-                                close()
-                            }
-                            drawPath(p, mark, style = Stroke(width = stroke, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                        Box(
+                            modifier = Modifier.size(44.dp)
+                                .shadow(7.dp, RoundedCornerShape(15.dp))
+                                .background(raised, RoundedCornerShape(15.dp))
+                                .border(1.dp, lightEdge.copy(alpha = 0.75f), RoundedCornerShape(15.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("S", color = accent, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text("Shod", color = Color(0xFFF2F7F5), fontSize = 25.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.2.sp)
-                            Text("Свобода в сети", color = Color(0xFF9AB8B0), fontSize = 12.sp)
+                            Text("Shod", color = ink, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                            Text("Свобода в сети", color = muted, fontSize = 12.sp)
                         }
                     }
                     headerActions?.let { Row(content = it) }
                 }
 
-                Card(
+                NeomorphicSurface(
+                    background = raised,
+                    highlight = lightEdge,
+                    shadow = deepEdge,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(26.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14201F)),
-                    border = BorderStroke(1.dp, Color(0xFF35564F)),
+                    cornerRadius = 30.dp,
+                    contentPadding = 24.dp,
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 24.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(13.dp),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Box(
                                 Modifier.size(8.dp).background(
                                     when {
-                                        connected -> Color(0xFF72D9B7)
-                                        connecting || stopping -> Color(0xFFE0B36F)
-                                        else -> Color(0xFF82938E)
+                                        connected -> accent
+                                        connecting || stopping -> Color(0xFFD59A55)
+                                        else -> muted.copy(alpha = 0.65f)
                                     },
                                     RoundedCornerShape(50),
                                 )
                             )
-                            Spacer(Modifier.size(8.dp))
                             Text(
-                                when {
-                                    stopping -> "ОТКЛЮЧЕНИЕ"
-                                    connecting -> "ПОДКЛЮЧЕНИЕ"
-                                    connected -> "ЗАЩИЩЁННОЕ СОЕДИНЕНИЕ"
-                                    autoPausedForWifi -> "ОЖИДАНИЕ СЕТИ"
-                                    else -> "СОЕДИНЕНИЕ ОТКЛЮЧЕНО"
-                                },
-                                color = Color(0xFFA8C5BC),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 1.3.sp,
+                                statusText.uppercase(),
+                                color = accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.5.sp,
                             )
                         }
                         Text(
                             when {
-                                stopping -> "Завершаем подключение"
-                                connecting -> "Подключаемся"
-                                connected -> "Вы защищены"
-                                autoPausedForWifi -> "Ожидаем сеть"
-                                else -> "Всё под контролем"
+                                stopping -> "Завершаем связь"
+                                connecting -> "Устанавливаем связь"
+                                connected -> "Вы в безопасности"
+                                autoPausedForWifi -> "Ждём сеть"
+                                else -> "Shod отключён"
                             },
-                            color = Color(0xFFF3F8F6),
-                            fontSize = 27.sp,
+                            color = ink,
+                            fontSize = 25.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            when {
-                                stopping -> "Завершаем работу защищённого канала"
-                                connecting -> "Устанавливаем защищённое соединение"
-                                connected -> "Ваш интернет-трафик проходит через Shod"
-                                autoPausedForWifi -> "Подключение возобновится при появлении сети"
-                                else -> "Подключитесь одним нажатием"
-                            },
-                            color = Color(0xFFA3B9B2),
+                            statusHint,
+                            color = muted,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Button(
-                            onClick = onToggleConnection,
+                        Spacer(Modifier.height(5.dp))
+                        TactileConnectionSwitch(
+                            active = connected,
+                            busy = connecting || stopping,
                             enabled = !connecting && !stopping,
-                            modifier = Modifier.fillMaxWidth().height(58.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF78D5C0),
-                                contentColor = Color(0xFF09201B),
-                                disabledContainerColor = Color(0xFF36564E),
-                                disabledContentColor = Color(0xFFB7C9C3),
-                            ),
-                        ) {
-                            Text(
-                                when {
-                                    connecting -> "Подключение…"
-                                    stopping -> "Отключение…"
-                                    connected -> "Отключить Shod"
-                                    else -> "Подключить Shod"
-                                },
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { showServerDialog = true },
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14201F)),
-                    border = BorderStroke(1.dp, Color(0xFF2C4741)),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 17.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Text("◎", color = Color(0xFF8FE0D0), fontSize = 27.sp)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("СЕРВЕР", color = Color(0xFF91B3A9), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
-                            Text(activeServerName, color = Color(0xFFF0F6F3), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text("Изменить  ›", color = Color(0xFF8FE0D0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14201F)),
-                    border = BorderStroke(1.dp, Color(0xFF2C4741)),
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("ТРАФИК", color = Color(0xFF91B3A9), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
+                            accent = accent,
+                            surface = raised,
+                            highlight = lightEdge,
+                            shadow = deepEdge,
+                            onClick = onToggleConnection,
+                        )
                         Text(
-                            statsText,
-                            color = Color(0xFFF0F6F3),
-                            fontSize = 14.sp,
-                            lineHeight = 21.sp,
+                            if (connected) "Нажмите, чтобы отключить" else "Нажмите, чтобы подключить",
+                            color = muted,
+                            fontSize = 12.sp,
                         )
                     }
                 }
 
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14201F)),
-                    border = BorderStroke(1.dp, Color(0xFF2C4741)),
+                NeomorphicSurface(
+                    background = raised,
+                    highlight = lightEdge,
+                    shadow = deepEdge,
+                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { showServerDialog = true },
+                    cornerRadius = 22.dp,
+                    contentPadding = 18.dp,
                 ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpenCredentials).padding(horizontal = 18.dp, vertical = 18.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        NeomorphicInset(
+                            background = page,
+                            highlight = lightEdge,
+                            shadow = deepEdge,
+                            modifier = Modifier.size(48.dp),
+                            cornerRadius = 15.dp,
                         ) {
-                            Text("⌘", color = Color(0xFF8FE0D0), fontSize = 23.sp)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Хеши и авторизация", color = Color(0xFFF0F6F3), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Управление доступом", color = Color(0xFF9AB8B0), fontSize = 12.sp)
-                            }
-                            Text("›", color = Color(0xFF8FE0D0), fontSize = 25.sp)
+                            Text("◎", color = accent, fontSize = 25.sp)
                         }
-                        HorizontalDivider(color = Color(0xFF2C4741))
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { showWorkerDialog = true }.padding(horizontal = 18.dp, vertical = 18.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Text("◈", color = Color(0xFF8FE0D0), fontSize = 23.sp)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Мощность", color = Color(0xFFF0F6F3), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text("$workersPerHash потоков", color = Color(0xFF9AB8B0), fontSize = 12.sp)
-                            }
-                            Text("›", color = Color(0xFF8FE0D0), fontSize = 25.sp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("СЕРВЕР", color = muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                            Text(
+                                activeServerName,
+                                color = ink,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
+                        Text("›", color = accent, fontSize = 30.sp, fontWeight = FontWeight.Light)
+                    }
+                }
+
+                NeomorphicInset(
+                    background = page,
+                    highlight = lightEdge,
+                    shadow = deepEdge,
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 22.dp,
+                    contentPadding = 18.dp,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Text("ТРАФИК", color = muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
+                        Text(statsText, color = ink, fontSize = 14.sp, lineHeight = 21.sp)
+                    }
+                }
+
+                NeomorphicSurface(
+                    background = raised,
+                    highlight = lightEdge,
+                    shadow = deepEdge,
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 22.dp,
+                    contentPadding = 0.dp,
+                ) {
+                    Column {
+                        NeomorphicActionRow(
+                            title = "Хеши и авторизация",
+                            subtitle = "Настройки подключения",
+                            symbol = "⌘",
+                            ink = ink,
+                            muted = muted,
+                            accent = accent,
+                            background = page,
+                            highlight = lightEdge,
+                            shadow = deepEdge,
+                            onClick = onOpenCredentials,
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 18.dp),
+                            color = deepEdge.copy(alpha = 0.55f),
+                        )
+                        NeomorphicActionRow(
+                            title = "Мощность",
+                            subtitle = "$workersPerHash потоков",
+                            symbol = "◈",
+                            ink = ink,
+                            muted = muted,
+                            accent = accent,
+                            background = page,
+                            highlight = lightEdge,
+                            shadow = deepEdge,
+                            onClick = { showWorkerDialog = true },
+                        )
                     }
                 }
             }
@@ -658,101 +653,164 @@ fun HomeScreen(
     }
 }
 
+
 @Composable
-private fun HeroConnectionControl(
+private fun NeomorphicSurface(
+    background: Color,
+    highlight: Color,
+    shadow: Color,
+    modifier: Modifier = Modifier,
+    cornerRadius: androidx.compose.ui.unit.Dp = 22.dp,
+    contentPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    content: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .shadow(12.dp, shape, clip = false)
+            .background(background, shape)
+            .border(1.dp, highlight.copy(alpha = 0.82f), shape)
+            .padding(contentPadding),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun NeomorphicInset(
+    background: Color,
+    highlight: Color,
+    shadow: Color,
+    modifier: Modifier = Modifier,
+    cornerRadius: androidx.compose.ui.unit.Dp = 18.dp,
+    contentPadding: androidx.compose.ui.unit.Dp = 12.dp,
+    content: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .shadow(3.dp, shape, clip = false)
+            .background(background, shape)
+            .border(1.dp, shadow.copy(alpha = 0.34f), shape)
+            .padding(contentPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun NeomorphicActionRow(
+    title: String,
+    subtitle: String,
+    symbol: String,
+    ink: Color,
+    muted: Color,
+    accent: Color,
+    background: Color,
+    highlight: Color,
+    shadow: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 17.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        NeomorphicInset(
+            background = background,
+            highlight = highlight,
+            shadow = shadow,
+            modifier = Modifier.size(44.dp),
+            cornerRadius = 14.dp,
+        ) {
+            Text(symbol, color = accent, fontSize = 23.sp, fontWeight = FontWeight.Medium)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, color = ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = muted, fontSize = 12.sp)
+        }
+        Text("›", color = accent, fontSize = 28.sp, fontWeight = FontWeight.Light)
+    }
+}
+
+@Composable
+private fun TactileConnectionSwitch(
     active: Boolean,
     busy: Boolean,
     enabled: Boolean,
+    accent: Color,
+    surface: Color,
+    highlight: Color,
+    shadow: Color,
     onClick: () -> Unit,
 ) {
-    val accent = if (active) Color(0xFF8FE0CF) else Color(0xFF63B8AC)
+    val thumbPosition by animateDpAsState(
+        targetValue = if (active) 86.dp else 6.dp,
+        animationSpec = tween(durationMillis = 240),
+        label = "connection-switch-position",
+    )
+    val trackShape = RoundedCornerShape(50)
     Box(
-        modifier = Modifier.size(194.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .width(164.dp)
+            .height(78.dp)
+            .shadow(10.dp, trackShape, clip = false)
+            .background(surface, trackShape)
+            .border(1.dp, highlight.copy(alpha = 0.82f), trackShape)
+            .clickable(enabled = enabled, role = Role.Switch, onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val radius = size.minDimension * 0.45f
-            drawCircle(Color(0xFF030809).copy(alpha = 0.72f), radius * 1.02f, center)
-            drawCircle(
-                Brush.radialGradient(
-                    listOf(Color(0xFF345A58).copy(alpha = 0.42f), Color(0xFF101B1D), Color(0xFF070D0F)),
-                    center,
-                    radius,
+        Canvas(Modifier.fillMaxSize().padding(5.dp)) {
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(shadow.copy(alpha = 0.72f), surface, highlight.copy(alpha = 0.35f)),
+                    start = Offset(0f, size.height),
+                    end = Offset(size.width, 0f),
                 ),
-                radius * 0.94f,
-                center,
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
             )
-            drawCircle(Color(0xFF829C97).copy(alpha = 0.48f), radius * 0.91f, center, style = Stroke(1.2.dp.toPx()))
-            drawCircle(Color(0xFF263B3B), radius * 0.79f, center, style = Stroke(7.dp.toPx()))
-            drawCircle(accent.copy(alpha = 0.18f), radius * 0.79f, center, style = Stroke(2.2.dp.toPx()))
-            drawArc(
-                color = accent,
-                startAngle = -218f,
-                sweepAngle = if (active) 300f else 238f,
-                useCenter = false,
-                topLeft = Offset(center.x - radius * 0.79f, center.y - radius * 0.79f),
-                size = androidx.compose.ui.geometry.Size(radius * 1.58f, radius * 1.58f),
-                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
+            drawRoundRect(
+                color = shadow.copy(alpha = 0.3f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
+                style = Stroke(width = 1.dp.toPx()),
             )
-            drawCircle(Color(0xFF0B1315), radius * 0.65f, center)
-            drawCircle(Color(0xFF5C7772).copy(alpha = 0.62f), radius * 0.65f, center, style = Stroke(1.dp.toPx()))
-            drawCircle(accent.copy(alpha = 0.13f), radius * 0.48f, center)
-            drawCircle(Color(0xFFB5D1C9).copy(alpha = 0.75f), radius * 0.075f, center, style = Stroke(1.5.dp.toPx()))
-            drawCircle(accent.copy(alpha = 0.9f), radius * 0.025f, center)
-            repeat(8) { index ->
-                val angle = Math.toRadians(index * 45.0 - 90.0)
-                val x = center.x + kotlin.math.cos(angle).toFloat() * radius * 0.88f
-                val y = center.y + kotlin.math.sin(angle).toFloat() * radius * 0.88f
-                val bolt = Offset(x, y)
-                drawCircle(Color(0xFF030708), radius * 0.055f, bolt)
-                drawCircle(Brush.linearGradient(listOf(Color(0xFFB5C0BB), Color(0xFF4B5A56), Color(0xFF182322)), bolt, bolt + Offset(5.dp.toPx(), 5.dp.toPx())), radius * 0.038f, bolt)
-                drawLine(Color(0xFF192321), bolt + Offset(-2.dp.toPx(), 0f), bolt + Offset(2.dp.toPx(), 0f), 1.dp.toPx())
-            }
         }
-        Text(if (busy) "…" else "SHOD", color = Color(0xFFD8E5E1), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
-    }
-}
-
-@Composable
-private fun HomeConnectionInfo(stats: String, dns: String) {
-    val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val cardHeight = (screenHeightDp * 0.17f).coerceIn(140f, 190f).dp
-    Card(
-        modifier = Modifier.fillMaxWidth().height(cardHeight),
-        shape = ShodShapes.Card,
-        colors = CardDefaults.cardColors(containerColor = appSectionCardColor()),
-        border = BorderStroke(1.dp, appSectionCardBorderColor()),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .offset(x = thumbPosition)
+                .size(66.dp)
+                .shadow(9.dp, CircleShape, clip = false)
+                .background(surface, CircleShape)
+                .border(1.dp, highlight, CircleShape),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                stats,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                "DNS: $dns",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun InfoCard(title: String, value: String, modifier: Modifier = Modifier) {
-    Card(
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-            Text(value, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            Canvas(Modifier.fillMaxSize().padding(5.dp)) {
+                drawCircle(
+                    brush = Brush.linearGradient(
+                        colors = listOf(highlight, surface, shadow.copy(alpha = 0.24f)),
+                        start = Offset(size.width * 0.2f, 0f),
+                        end = Offset(size.width * 0.8f, size.height),
+                    ),
+                )
+                drawCircle(
+                    color = shadow.copy(alpha = 0.28f),
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+            }
+            if (busy) {
+                Text("…", color = accent, fontSize = 28.sp, fontWeight = FontWeight.Medium)
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.PowerSettingsNew,
+                    contentDescription = null,
+                    tint = if (active) accent else accent.copy(alpha = 0.78f),
+                    modifier = Modifier.size(29.dp),
+                )
+            }
         }
     }
 }
