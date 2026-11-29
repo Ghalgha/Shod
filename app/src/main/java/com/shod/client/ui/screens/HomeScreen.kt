@@ -22,6 +22,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
@@ -188,14 +190,6 @@ fun HomeScreen(
         autoPausedForWifi -> "Ожидание сети"
         else -> "Отключено"
     }
-    val statusHint = when {
-        stopping -> "Завершаем работу туннеля"
-        connecting -> "Устанавливаем защищённый канал"
-        connected -> "Ваш трафик проходит через Shod"
-        autoPausedForWifi -> "Подключение возобновится при появлении сети"
-        else -> "Нажмите на переключатель, чтобы подключиться"
-    }
-
     Box(
         modifier = modifier.fillMaxSize().background(page),
     ) {
@@ -227,7 +221,6 @@ fun HomeScreen(
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text("Shod", color = ink, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                            Text("Свобода в сети", color = muted, fontSize = 12.sp)
                         }
                     }
                     headerActions?.let { Row(content = it) }
@@ -260,13 +253,6 @@ fun HomeScreen(
                                     RoundedCornerShape(50),
                                 )
                             )
-                            Text(
-                                statusText.uppercase(),
-                                color = accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.5.sp,
-                            )
                         }
                         Text(
                             when {
@@ -280,12 +266,6 @@ fun HomeScreen(
                             fontSize = 25.sp,
                             fontWeight = FontWeight.Bold,
                         )
-                        Text(
-                            statusHint,
-                            color = muted,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                        )
                         Spacer(Modifier.height(5.dp))
                         TactileConnectionSwitch(
                             active = connected,
@@ -297,21 +277,17 @@ fun HomeScreen(
                             shadow = deepEdge,
                             onClick = onToggleConnection,
                         )
-                        Text(
-                            if (connected) "Нажмите, чтобы отключить" else "Нажмите, чтобы подключить",
-                            color = muted,
-                            fontSize = 12.sp,
-                        )
                     }
                 }
 
-                NeomorphicSurface(
+                TactileSurface(
                     background = raised,
                     highlight = lightEdge,
                     shadow = deepEdge,
-                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { showServerDialog = true },
-                    cornerRadius = 22.dp,
-                    contentPadding = 18.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 20.dp,
+                    contentPadding = 16.dp,
+                    onClick = { showServerDialog = true },
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -328,7 +304,6 @@ fun HomeScreen(
                             Text("◎", color = accent, fontSize = 25.sp)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("СЕРВЕР", color = muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                             Text(
                                 activeServerName,
                                 color = ink,
@@ -350,10 +325,7 @@ fun HomeScreen(
                     cornerRadius = 22.dp,
                     contentPadding = 18.dp,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Text("ТРАФИК", color = muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
-                        Text(statsText, color = ink, fontSize = 14.sp, lineHeight = 21.sp)
-                    }
+                    Text(statsText, color = ink, fontSize = 14.sp, lineHeight = 21.sp)
                 }
 
                 NeomorphicSurface(
@@ -714,9 +686,17 @@ private fun NeomorphicActionRow(
     shadow: Color,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val lift by animateDpAsState(if (pressed) 2.dp else 8.dp, tween(110), label = "action-lift")
+    val pressOffset by animateDpAsState(if (pressed) 2.dp else 0.dp, tween(110), label = "action-offset")
     Row(
         modifier = Modifier.fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
+            .offset(y = pressOffset)
+            .shadow(lift, RoundedCornerShape(18.dp), clip = false)
+            .background(background, RoundedCornerShape(18.dp))
+            .border(1.dp, if (pressed) shadow.copy(alpha = 0.42f) else highlight.copy(alpha = 0.78f), RoundedCornerShape(18.dp))
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .padding(horizontal = 17.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -739,6 +719,32 @@ private fun NeomorphicActionRow(
 }
 
 @Composable
+private fun TactileSurface(
+    background: Color,
+    highlight: Color,
+    shadow: Color,
+    modifier: Modifier = Modifier,
+    cornerRadius: androidx.compose.ui.unit.Dp = 20.dp,
+    contentPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val elevation by animateDpAsState(if (pressed) 2.dp else 11.dp, tween(120), label = "surface-elevation")
+    val offsetY by animateDpAsState(if (pressed) 2.dp else 0.dp, tween(120), label = "surface-offset")
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier.offset(y = offsetY)
+            .shadow(elevation, shape, clip = false)
+            .background(background, shape)
+            .border(1.dp, if (pressed) shadow.copy(alpha = 0.48f) else highlight.copy(alpha = 0.86f), shape)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .padding(contentPadding),
+    ) { content() }
+}
+
+@Composable
 private fun TactileConnectionSwitch(
     active: Boolean,
     busy: Boolean,
@@ -754,15 +760,19 @@ private fun TactileConnectionSwitch(
         animationSpec = tween(durationMillis = 240),
         label = "connection-switch-position",
     )
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val thumbDepth by animateDpAsState(if (pressed) 3.dp else 9.dp, tween(100), label = "switch-thumb-depth")
+    val trackDepth by animateDpAsState(if (pressed) 3.dp else 10.dp, tween(100), label = "switch-track-depth")
     val trackShape = RoundedCornerShape(50)
     Box(
         modifier = Modifier
             .width(164.dp)
             .height(78.dp)
-            .shadow(10.dp, trackShape, clip = false)
+            .shadow(trackDepth, trackShape, clip = false)
             .background(surface, trackShape)
             .border(1.dp, highlight.copy(alpha = 0.82f), trackShape)
-            .clickable(enabled = enabled, role = Role.Switch, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Switch, onClick = onClick),
         contentAlignment = Alignment.CenterStart,
     ) {
         Canvas(Modifier.fillMaxSize().padding(5.dp)) {
@@ -785,7 +795,7 @@ private fun TactileConnectionSwitch(
                 .align(Alignment.CenterStart)
                 .offset(x = thumbPosition)
                 .size(66.dp)
-                .shadow(9.dp, CircleShape, clip = false)
+                .shadow(thumbDepth, CircleShape, clip = false)
                 .background(surface, CircleShape)
                 .border(1.dp, highlight, CircleShape),
             contentAlignment = Alignment.Center,
