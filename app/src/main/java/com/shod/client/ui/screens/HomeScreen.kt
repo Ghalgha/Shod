@@ -2,6 +2,8 @@ package com.shod.client.ui.screens
 
 import com.shod.client.ui.components.appSectionCardColor
 import com.shod.client.ui.components.appSectionCardBorderColor
+import com.shod.client.ui.components.metalPanelBase
+import com.shod.client.ui.components.metalProtrusion
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
@@ -48,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
@@ -156,6 +159,7 @@ fun HomeScreen(
 
     Column(
         modifier = modifier
+            .metalPanelBase()
             .padding(horizontal = 18.dp, vertical = 14.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -178,10 +182,10 @@ fun HomeScreen(
             ?: if (activeProfile in occupiedProfiles) defaultProfileName(activeProfile) else "Сервер не выбран"
 
         Card(
-            modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { showServerDialog = true },
+            modifier = Modifier.fillMaxWidth().metalProtrusion().clickable(role = Role.Button) { showServerDialog = true },
             shape = ShodShapes.Card,
-            colors = CardDefaults.cardColors(containerColor = appSectionCardColor()),
-            border = BorderStroke(1.dp, appSectionCardBorderColor()),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            border = BorderStroke(0.dp, Color.Transparent),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
@@ -212,12 +216,12 @@ fun HomeScreen(
         Button(
             onClick = onToggleConnection,
             enabled = !connecting && !stopping,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().metalProtrusion(),
             shape = ShodShapes.Control,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 20.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (connected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                contentColor = if (connected) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary,
+                containerColor = Color.Transparent,
+                contentColor = Color(0xFFE5ECEC),
             ),
         ) {
             Text(if (stopping) "ОСТАНОВКА…" else if (connecting) "ПОДКЛЮЧЕНИЕ…" else if (connected || autoPausedForWifi) "ОТКЛЮЧИТЬСЯ" else "ПОДКЛЮЧИТЬСЯ", fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
@@ -229,23 +233,24 @@ fun HomeScreen(
         ) {
             Button(
                 onClick = onOpenCredentials,
-                modifier = Modifier.weight(1f),                shape = ShodShapes.Control,
+                modifier = Modifier.weight(1f).metalProtrusion(),
+                shape = ShodShapes.Control,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    containerColor = Color.Transparent,
+                    contentColor = Color(0xFFE5ECEC),
                 ),
             ) {
                 Text("Хеши и авторизация", fontWeight = FontWeight.SemiBold, maxLines = 2)
             }
             Button(
                 onClick = { showWorkerDialog = true },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).metalProtrusion(),
                 shape = ShodShapes.Control,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    containerColor = Color.Transparent,
+                    contentColor = Color(0xFFE5ECEC),
                 ),
             ) {
                 Text("Мощность · $workersPerHash", fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
