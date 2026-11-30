@@ -686,6 +686,20 @@ Session.password — неизменяемый String, задаваемый в Se
 Это подтверждённая частичная последовательность side effects при bounded queue failure. Повторный GETCONF может повторить операции, но нельзя считать, что все промежуточные состояния автоматически откатываются. Characterization tests должны искусственно заполнить command queue перед каждым enqueue boundary и зафиксировать DB, App.sessions, HotSession, RouteTable и client response state. Не менять порядок/rollback semantics при переносе.
 
 
+
+### 9.15. GETWORKERS не инвалидирует stream inventory
+
+Проверено по handle_getworkers, ProtocolCommand::UpdateDesiredStreams/on_command и reconcile_streams.
+
+- handle_getworkers обновляет desired_stream_count у всех подходящих public Session и ставит UpdateDesiredStreams через command(). Ошибка enqueue намеренно игнорируется (let _ = command(...)).
+- ProtocolEngine::on_command(UpdateDesiredStreams) обновляет desired_stream_count у соответствующих HotSession и public Session, но не устанавливает stream_inventory_dirty = true.
+- reconcile_streams перестраивает StreamInventory только если stream_inventory_dirty == true или прошло STREAM_INVENTORY_RESYNC_MS = 60 секунд с предыдущего полного resync. Сам reconcile запускается чаще (каждые 3 секунды), но без dirty flag использует сохранённый inventory.
+- Следовательно, даже при успешной доставке UpdateDesiredStreams новое desired_count не отражается в StreamInventory до следующего полного resync (потенциально до 60 секунд). В этот период repair/alive logic рассчитывает missing workers по старому desired_count.
+- Если command enqueue не прошёл, public App.sessions уже содержит новое desired_stream_count, а HotSession/StreamInventory остаются со старым значением; ошибка не возвращается клиенту из handle_getworkers.
+
+Это подтверждённая задержка согласования и потенциальная рассинхронизация control/public state с dataplane stream inventory. Не исправлять в рамках структурного перемещения. Нужны tests для роста и уменьшения desired_count, успешного enqueue, queue-full отказа и проверки момента пересборки inventory; отдельно согласовать, должен ли UpdateDesiredStreams помечать inventory dirty и как сообщать enqueue failure.
+
+
 ### 9.6. Аварийный перезапуск dataplane и восстановление
 
 Проверено по dataplane.rs SHA 4a058710c07a2f41ca1a6ee8a0fc415279a1efdb, protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8 и main.rs SHA 68a5e48cbb3193e15f5054bca28dbed85b23e0a5.
@@ -950,6 +964,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 16. stream_debug_active и StreamDebugMetrics не имеют найденного включающего/читающего потребителя в 23 Rust-файлах rust-server/src; debug_enabled остаётся false, snapshot/reset не вызываются. См. §9.13.
 17. ACTIVE_SESSIONS_GAUGE не пересоздаётся при internal engine restart, хотя Slab становится пустым; monitoring может показывать phantom sessions. HOT_SESSION_CAPACITY_GAUGE — high-water mark; control_loop IO delta baseline также переживает restart. См. §9.14.
 18. refresh_credentials публикует CREDENTIALS_SNAPSHOT до ReplaceCredentials enqueue; при queue failure текущий engine и будущий engine после restart могут видеть разные credential sets. GETCONF также выполняет DB/public mutations и несколько независимых command enqueues без rollback. См. §9.4 и §9.5.
+19. GETWORKERS обновляет public desired_stream_count, но UpdateDesiredStreams не помечает stream_inventory_dirty; reconcile может использовать старое число до 60-секундного resync, а enqueue error игнорируется. См. §9.15.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
@@ -996,7 +1011,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Этот порядок — рекомендуемая последовательность структурных этапов, а не разрешение на изменение кода. Перед первым переносом всё ещё требуется снять baseline именно с целевой ветки и проверить точные feature/target settings.
 
-1. **Characterization tests до переноса lifecycle-кода.** Зафиксировать ReplayState boundaries; partial delivery и saturation обеих очередей; head-of-line blocking при 128 занятых control permits; SessionCreated rejection/overflow orphan; stale ControlEvents и engine restart; session ID/registration ID counters across restart; in-flight handler после удаления Session; shutdown command queue без drain, UDP/TUN flush и join timeout; финальную публикацию traffic counters; StreamRepairRound inactive orphan retention; ACTIVE_SESSIONS_GAUGE и IO counter baseline после restart; фактическое состояние StreamDebug. Эти тесты должны сначала описывать текущую семантику/дефекты; исправления поведения оформлять отдельно.
+1. **Characterization tests до переноса lifecycle-кода.** Зафиксировать ReplayState boundaries; partial delivery и saturation обеих очередей; head-of-line blocking при 128 занятых control permits; SessionCreated rejection/overflow orphan; stale ControlEvents и engine restart; session ID/registration ID counters across restart; in-flight handler после удаления Session; shutdown command queue без drain, UDP/TUN flush и join timeout; финальную публикацию traffic counters; StreamRepairRound inactive orphan retention; GETWORKERS desired_count/inventory invalidation и command failure; ACTIVE_SESSIONS_GAUGE и IO counter baseline после restart; фактическое состояние StreamDebug. Эти тесты должны сначала описывать текущую семантику/дефекты; исправления поведения оформлять отдельно.
 2. **ReplayState → protocol/replay.rs.** Самый узкий кандидат: нет внешних Rust callers вне protocol.rs, нет DB/App/Tokio/RouteTable/PacketOutput/crypto-key зависимостей. Сохранить алгоритм, visibility и вызовы HotSession без изменения.
 3. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить прежний путь через re-export; lock_password_epoch и другие App/DB helpers оставить в control plane. Не объединять этот перенос с engine EpochValue cache.
 4. **Diagnostics decomposition — только после решения по SYSCALLS_BROADCAST.** Не переносить диапазон 77–608 одним блоком. Отделить read-only listeners, producers, shared metrics и TUNCONF. Отсутствующий SyscallsFrame producer оформить отдельной задачей; перенос listener не должен маскировать отсутствие producer.
