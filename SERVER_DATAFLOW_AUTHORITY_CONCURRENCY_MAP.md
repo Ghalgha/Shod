@@ -120,7 +120,7 @@ sequenceDiagram
 
 1. `handle_existing()` расшифровывает пакет ключом существующей HotSession. Если пароль/epoch в GETCONF отличается от текущей hot-идентичности, код трактует это как `Replace`: удаляет слот и создаёт новую hot-сессию, сохраняя прежний password, key и out_key, но используя входящий generation/salt (`protocol.rs:2552-2624`).
 2. `parse_getconf_identity()` извлекает пароль из payload (`protocol.rs:3934-3965`).
-3. `handle_getconf()` выбирает непустой пароль из payload; только при пустом поле использует `session.password` (`protocol.rs:4651-4692`).
+3. `handle_getconf()` выбирает непустой пароль из payload; только при пустом поле использует `session.password` (`protocol.rs:4651-4692`). До проверки существования/статуса этого credential обработчик уже записывает переданный `worker_id` в публичную Session (`4759-4761`); отклонённый запрос с другим password может оставить это изменение в живой сессии, поскольку ветка отказа удаляет Session только при совпадении её identity с запросом (`4837-4840`). Это отдельная мутация до авторизации, хотя она не даёт сама по себе полномочий на другой access.
 4. `getconf_credential_access()` проверяет, что пароль является main credential либо активной, неистёкшей и не деактивированной записью доступа (`protocol.rs:4342-4363`).
 5. На основании выбранного credential выбираются worker limit, IP и routing rule (`protocol.rs:4365-4419, 4781-4824, 4853-4965`).
 6. Затем ставятся команды `UpdateEpoch`, `SetAuthoritativeEpoch` и `ActivateTunnel` (`protocol.rs:4983-5042`).
@@ -140,7 +140,7 @@ sequenceDiagram
 
 Database хранит main credential, клиентские password entries, группы, routing rules, DNS, настройки VK и прокси (`config/model.rs:213-250`). Сохранение выполняет отдельный поток `shod-db-writer`; snapshot и traffic updates идут через очередь revisions (`model.rs:382-475, 477-571`).
 
-Счётчики сессии сначала публикуются из hot-сессии в публичный `Session`, затем `flush_traffic()` распределяет их по `session.password` (`protocol.rs:5231-5264`). Это существенно для GETCONF: `UpdateEpoch` меняет `HotSessionCold.password`, но публичный `Session.password` — обычная неизменяемая строка и остаётся исходной (`Session` — `protocol.rs:753-771`; `update_epoch` — `2879-2902`). Поэтому после описанного cross-credential перехода dataplane может маршрутизировать трафик по IP доступа B, а накопленные счётчики будут отнесены к исходному паролю A. Это подтверждённое следствие кода, не предположение о runtime.
+Счётчики сессии сначала публикуются из hot-сессии в публичный `Session` (`protocol.rs:1183-1231`), затем `flush_traffic()` распределяет их по `session.password` (`protocol.rs:5231-5264`). Это существенно для GETCONF: `UpdateEpoch` меняет `HotSessionCold.password`, но публичный `Session.password` — обычная неизменяемая строка и остаётся исходной (`Session` — `protocol.rs:753-771`; `update_epoch` — `2879-2902`). Поэтому после описанного cross-credential перехода dataplane может маршрутизировать трафик по IP доступа B, а накопленные счётчики будут отнесены к исходному паролю A. Это подтверждённое следствие кода, не предположение о runtime.
 
 ## 4. Карта полномочий и изменяемых данных
 
@@ -230,7 +230,7 @@ Shutdown посылает cancellation и пытается поместить к
 | Разделение dataplane / control plane | Подтверждено | Hot state принадлежит одному потоку; control handlers параллельны |
 | GETCONF credential binding | Подтверждено | Payload password не сравнивается с исходной crypto identity |
 | Получение B без пароля B | Не подтверждено | Проверка БД требует действующий пароль B |
-| Раздвоенная идентичность Session/HotSession | Подтверждено | Hot password меняется, public Session.password — нет |
+| Раздвоенная идентичность Session/HotSession | Подтверждено | Hot password меняется, public Session.password — нет; worker_id публичной Session меняется до проверки GETCONF credential |
 | Ошибка учёта трафика после cross-credential transition | Подтверждено по коду | flush_traffic использует исходный public Session.password |
 | Конкурентные GETCONF разных credentials одной Session | Подтверждённый race-риск | Разные epoch locks, общие mutable поля и общий session_id |
 | GETCONF vs revoke/expiry | TOCTOU-риск | Проверка и runtime применение не атомарны |
