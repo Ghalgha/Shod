@@ -315,7 +315,94 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 
 Внутренние публичные/публичные для crate элементы дополнительно включают `record_dpi`, `epoch_snapshot_len`, `dpi_ring_len`, `hex_and_ascii_dump`, `pad_tunconf`, `record_packet_dpi`, `PasswordEpochSlot::new`, `Session::new`, `StreamDebugMetrics` methods, `ProtocolRuntime` methods, `refresh_credentials`, `broadcast_tunnel_configuration`, `forget_idle_password_epoch`, `drop_password_sessions`, `handle_disconnect`, `purge_stale_password_sessions` и janitor/maintenance functions.
 
-Это не объявляется полным глобальным графом ссылок. Проверены main.rs и текущий protocol.rs; перед переносом каждого символа всё равно необходим поиск по всему rust-server workspace, включая web panel, feature-gated код и integration tests. Поиск GitHub по default branch не заменяет поиск по целевой ветке.
+Перечень внешних ссылок выше получен поиском по Rust-дереву пакета на зафиксированном commit. Он не заменяет повторный поиск после изменения исходников и не охватывает автоматически generated code, build scripts и embedded HTML/JS.
+
+## 9.1. Результат полного поиска внешних ссылок по rust-server
+
+Проверка выполнена по дереву исходников Rust на commit `d55487f4ebf93c0ffb037d75b120bea392d3d3d9`; blob SHA `protocol.rs` совпадает с SHA, указанным в заголовке. Просмотрены `main.rs`, `web_panel.rs`, все Rust-модули `web_panel/`, `dataplane/dataplane.rs`, `config/`, `packet/`, `proxy/`, `transport/`, `tun/`, `network/`, `diagnostics/` и сам `protocol.rs`. Это поиск по Rust-коду пакета, а не только по main.rs. Встроенные тесты protocol.rs учитываются отдельно; HTML/JS assets не являются Rust callers.
+
+### Подтверждённые внешние callers
+
+| Символ/состояние protocol | Внешний файл и место | Использование |
+|---|---|---|
+| `Session` | `main.rs:60,302` | импорт типа; поле `App.sessions: DashMap<u64, Arc<Session>>` |
+| `Session::new` | `web_panel.rs:985,1000` | создание тестовых сессий web-panel |
+| `Session` | `web_panel/clients.rs:16` | тип параметра в обработчике клиентов |
+| `PasswordEpochSlot` | `main.rs:303` | поле `App.password_epochs` |
+| `ProtocolCommand` | `main.rs:329` | тип в `App.dataplane` |
+| `compact_memory` | `main.rs:353` | memory maintenance |
+| `refresh_monotonic_millis` | `main.rs:527` | обновление monotonic clock |
+| `unix_time_ms` | `main.rs:559` | timestamp в main |
+| `notify_panel_restart` | `main.rs:728` | уведомление клиентов при рестарте panel |
+| `DpiFrame` | `main.rs:893` | JSON deserialization diagnostic frames |
+| `effective_dns` | `main.rs:1192` | получение DNS при tunnel config |
+| `run_dpi_server`, `run_syscalls_server` | `main.rs:1219,1224` | запуск diagnostic listeners |
+| `start` | `main.rs:1287` | запуск protocol runtime |
+| `session_janitor`, `password_janitor` | `main.rs:1290–1291` | фоновые maintenance tasks |
+| `flush_traffic` | `main.rs:1349` | shutdown traffic flush |
+| `drop_all_sessions` | `main.rs:1365` | shutdown session cleanup |
+| `GLOBAL_IO_COUNTERS` | `web_panel/monitoring.rs:146` | чтение snapshot IO counters |
+| `ACTIVE_SESSIONS_GAUGE`, `HOT_SESSION_CAPACITY_GAUGE` | `web_panel/monitoring.rs:249–250` | чтение gauges |
+| `epoch_snapshot_len` | `web_panel/monitoring.rs:252` | чтение engine epoch gauge |
+| `dpi_ring_len`, `STREAM_REPAIRS_GAUGE`, `STREAM_INVENTORY_GAUGE` | `web_panel/monitoring.rs:262–264` | чтение metrics |
+| `DpiFrame`, `DPI_RING` | `web_panel/monitoring.rs:306` | чтение и сериализация ring frames |
+| `dpi_ring_len` | `web_panel/monitoring.rs:315` | ring length в diagnostic response |
+| `broadcast_tunnel_configuration` | `web_panel/settings.rs:359,429,742`; `web_panel/groups.rs:115` | отправка обновлённого TUNCONF |
+| `drop_password_sessions` | `web_panel/clients.rs:484,497,518,944,1071`; `web_panel/groups.rs:147,492,596,722` | отзыв доступа и удаление сессий |
+| `forget_idle_password_epoch` | `web_panel/clients.rs:498`; `web_panel/groups.rs:597` | очистка idle epoch |
+| `refresh_credentials` | `web_panel/auth.rs:291` | обновление credential snapshot после изменения доступа |
+
+### Внутренние и engine-side связи, важные для внешнего API
+
+- `record_packet_dpi` вызывается из dataplane packet paths: строки 2289, 2660, 3733, 3787; это не только внешний API.
+- `record_dpi` вызывается из `record_packet_dpi` и является точкой публикации в ring/broadcast.
+- `DPI_BROADCAST.receiver_count()` читается engine на строке 3454 для определения `dpi_enabled`.
+- `SYSCALLS_CLIENTS` изменяется RAII `SyscallsClient::new/Drop` и читается engine на строке 3455 для `syscalls_enabled`.
+- `GLOBAL_IO_COUNTERS` записывается engine в строке 3513 и читается web-panel monitoring.
+- `ACTIVE_SESSIONS_GAUGE` меняется при insert/remove hot sessions (1901, 1906); capacity gauge обновляется в 1897.
+- `ENGINE_EPOCHS_GAUGE`, `STREAM_REPAIRS_GAUGE`, `STREAM_INVENTORY_GAUGE` обновляются engine (1913–1915) и читаются monitoring.
+- `record_crypto_op` вызывается crypto/dataplane path (3658, 3905).
+- `pad_tunconf` вызывается при формировании tunnel config (1612, 4956); тест использует helper на 5656.
+
+### Отрицательные результаты поиска
+
+В проверенных остальных Rust-файлах пакета не обнаружено дополнительных прямых ссылок на `crate::protocol`, `protocol::`, `ProtocolCommand`, `DpiFrame`, `DPI_RING`, `GLOBAL_IO_COUNTERS` или `record_packet_dpi`. Это относится к проверенному дереву commit d554…; после изменения исходников поиск нужно повторить. Не-Rust generated code, build scripts и embedded HTML/JS не следует считать автоматически проверенными по одному только этому поиску.
+
+## 9.2. Детальная карта чтения/записи: диагностическая подсистема
+
+Этот раздел закрывает ранее заявленный пробел для конкретного первого кандидата. Он не распространяет утверждение о полной карте полей на весь ProtocolEngine.
+
+| Объект | Кто пишет/изменяет | Кто читает | Синхронизация/публикация | Важный контракт |
+|---|---|---|---|---|
+| `DPI_RING` | `record_dpi` добавляет frame; `serve_dpi_client` очищает ring при отсутствии broadcast receivers | DPI TCP snapshot request; web-panel monitoring напрямую | `std::sync::RwLock<VecDeque<DpiFrame>>`; producer использует `try_write`, readers `try_read`/read | При занятом lock frame может не попасть в ring; ring ограничен 100 элементами; очистка зависит от receiver_count |
+| `DPI_BROADCAST` | `record_dpi` вызывает `send(frame)` | DPI TCP clients; engine читает receiver_count | Tokio broadcast capacity 64 | Lagged frames пропускаются; send error игнорируется; наличие receivers включает DPI sampling |
+| DPI sampling state | `ProtocolEngine` обновляет `payload_counter` и `last_sample_ms` через `should_record_dpi` | только packet path | поля принадлежат конкретному engine/session path; не глобальны | feature `diagnostics`, control payloads и sampling cadence 200 ms/каждый 512-й обычный payload |
+| `DpiFrame` | `record_packet_dpi` конструирует значения | TCP serializer, main JSON parser, web-panel monitoring | owned strings; serde Serialize/Deserialize | Публичная структура является JSON contract; имена/типы полей и redaction менять нельзя |
+| `SYSCALLS_BROADCAST` | В просмотренном диапазоне protocol.rs publisher не найден; sender объявлен как static | `serve_syscalls_client` подписывается | Tokio broadcast capacity 16 | До перемещения требуется найти фактического publisher во всём dataplane/transport коде; нельзя объявлять подсистему автономной |
+| `SYSCALLS_CLIENTS` | RAII `SyscallsClient::new` increment; `Drop` decrement | engine tick читает значение | AtomicU64 Acquire/AcqRel | Число подключённых diagnostic clients управляет включением syscall collection |
+| `CRYPTO_OPS_COUNTER` | `record_crypto_op` при diagnostics feature | monitoring/syscall frame path (проверить чтение в engine frame assembly) | AtomicU64 Relaxed | Счётчик feature-gated; нельзя смешивать с listener lifecycle |
+| `GLOBAL_IO_COUNTERS` | engine обновляет из `IoCounters` в dataplane callback | web-panel monitoring snapshot | std RwLock; engine write, monitoring read | Внешний consumer читает сам static; перенос требует сохранить публичный путь или изменить caller |
+| Session/stream gauges | engine updates | web-panel monitoring | AtomicU64 Relaxed | Это metrics API, не часть независимого diagnostics listener |
+
+### Фактическая зависимость диагностического TCP слоя от engine
+
+1. Engine определяет `dpi_enabled` через `DPI_BROADCAST.receiver_count()`.
+2. Engine определяет `syscalls_enabled` через `SYSCALLS_CLIENTS`.
+3. Packet paths вызывают `should_record_dpi` и `record_packet_dpi`.
+4. `record_packet_dpi` редактирует GETCONF payload перед сохранением: поле credentials скрывается через `display_control_payload`.
+5. `record_dpi` публикует frame в ring и broadcast; ring может не обновиться при занятом write lock, а broadcast send может вернуть ошибку, которая игнорируется.
+6. Web panel читает ring напрямую, а не через отдельный protocol API.
+7. Engine записывает IO counters и gauges, которые web panel читает напрямую.
+8. Syscall server держит RAII client count, а engine использует его для включения сбора. Следовательно, listener и сборщик связаны обратным управляющим сигналом.
+
+### Следствие для границ модулей
+
+Нельзя просто переместить строки 77–608 в `diagnostics.rs`. Минимум нужны три отдельных интерфейса:
+- DPI producer API (frame construction/redaction + publish), вызываемый packet engine;
+- DPI storage/query API, используемый TCP listener и web panel; прямой доступ web panel к `DPI_RING` нужно либо сохранить через стабильный публичный API, либо менять отдельно с caller;
+- diagnostic activity state (`DPI_BROADCAST` receiver count и `SYSCALLS_CLIENTS`) используемый engine для включения sampling/collection.
+
+Metrics должны иметь отдельного владельца/модуль, поскольку producer — engine, а reader — web panel. Syscall frame producer необходимо найти до переноса: в проверенном protocol.rs есть broadcast receiver/listener и client counter, но publisher в этом файле не обнаружен.
 
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
@@ -326,7 +413,7 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 5. `ProtocolRuntime::shutdown` abort-ит control task перед dataplane shutdown. Нужно проверить, что нет обязательных событий/flush, которые теряются при таком порядке.
 6. Статические snapshots переживают runtime. Повторный запуск в том же процессе и factory recreation требуют отдельного теста/подтверждения.
 7. Diagnostics, metrics и TUNCONF helper нельзя переносить одним блоком.
-8. Внешний API ещё не проверен полным symbol search по всему workspace; этот пункт остаётся блокирующим перед любым перемещением публичного элемента.
+8. Для диагностического кандидата выполнен поиск внешних ссылок по Rust-дереву пакета; остаётся отдельно найти producer SYSCALLS_BROADCAST и проверить все feature/build-script/generated-code потребители перед его переносом.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
@@ -387,6 +474,6 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 - исправлены границы Session/HotSession и тестового блока;
 - порядок декомпозиции пересмотрен.
 
-**Карта всё ещё не является полным symbol-level dependency graph.** Для первого реального переноса остаются обязательными полный поиск callers по всему rust-server workspace на целевой ветке и отдельная таблица чтения/записи состояния выбранного блока. До выполнения этих проверок ни один перенос не считается безопасно подготовленным.
+**Пробел закрыт для первого диагностического кандидата:** внешние Rust callers перечислены, прямые cross-module ссылки на DPI/metrics/syscall state перечислены, а таблица чтения/записи добавлена. При этом это не означает, что весь 6 280-строчный protocol.rs уже имеет полный field-by-field state graph. Для другого блока такой анализ требуется отдельно. Для diagnostics остаётся один конкретный открытый пункт: установить publisher `SYSCALLS_BROADCAST` и подтвердить все feature/build-script/generated-code consumers перед переносом. До этого syscall часть нельзя считать готовой к извлечению.
 
 В этом изменении допускается только документация. Исходный код, тесты, workflow и CI не изменять/не запускать без отдельного разрешения.
