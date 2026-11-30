@@ -741,6 +741,15 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 - В main после protocol_runtime.shutdown вызывается drop_all_sessions. К этому моменту dataplane command receiver уже закрыт, поэтому отправленные DropSession могут не попасть в engine; ошибки здесь игнорируются. Это не оставляет работающий HotSession: engine уже остановлен и уничтожается. Затем App.sessions очищается, а Session.cancel_token вызывается без серверного потребителя.
 - При внутреннем restart ProtocolRuntime и control_loop не завершаются; поэтому этот cleanup path не выполняется.
 
+#### Потеря последних traffic counters при engine restart/shutdown
+
+- HotSession публикует накопленные up_total/down_total в public Session и global counters через publish_counters.
+- В штатном режиме publish_counters вызывается из ProtocolEngine::on_tick раз в SESSION_MAINTENANCE_INTERVAL_MS = 1 000 ms, а также при remove_slot_with_reason для конкретной удаляемой сессии.
+- При panic/error внутреннего dataplane restart текущий ProtocolEngine уничтожается без вызова remove_slot_with_reason для всех оставшихся HotSession и без финального прохода publish_counters. Новая логика создаётся с пустым Slab.
+- При полном shutdown ProtocolRuntime также не вызывает финальную публикацию counters для всех HotSession перед уничтожением engine. main вызывает flush_traffic уже после ProtocolRuntime::shutdown; эта функция читает опубликованные Session.up_bytes/down_bytes, а не недоступные после drop engine up_total/down_total.
+- Следовательно, трафик после последнего успешного maintenance tick и до panic/shutdown может не попасть в public Session counters и DB traffic flush. При исправной работе tick интервал номинально до 1 секунды; при задержке event loop верхняя граница не гарантируется. При обычном удалении сессии через remove_slot_with_reason финальная публикация выполняется.
+- Это отдельный accounting risk, не исправлять его вместе с переносом Session или изменением restart semantics. Нужен тест, который создаёт непубликованный delta, принудительно завершает engine и проверяет, сохраняется ли/теряется ли delta в текущем поведении.
+
 #### Выводы и тесты перед декомпозицией
 
 1. Session.cancel_token — неиспользуемый внутри rust-server/src сигнал. Не удалять его в рамках структурного перемещения: сначала проверить публичность/внешние потребители и отдельно решить, нужен ли реальный cancellation contract.
@@ -753,14 +762,15 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
-1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Старое утверждение об отсутствии логирования под DB lock было ошибочным.
-2. GETCONF и DISCONNECT используют порядок per-password epoch mutex → DB lock; preliminary GETCONF DB read завершается до захвата epoch mutex. В проверенных web_panel callers DB write scope освобождается до credential refresh/drop/epoch cleanup. Обратный DB → epoch захват не найден; GETCONF удерживает DB write guard во время purge/logging, но log_event не берёт DB lock.
-3. Public `App.sessions` и dataplane `HotSession` — два состояния с ручной синхронизацией через commands/events. Полная карта переходов, порядка событий, двух bounded queues и последствий частичной доставки приведена в §9.5. Потеря lifecycle event/command может рассинхронизировать реестры; delivery/error semantics требуют отдельного решения.
-4. `drop_all_sessions` посылает DropSession commands, затем отменяет public tokens и очищает App.sessions. Нужно сохранить порядок и обработать возможное отклонение команд так же, как сейчас.
-5. `ProtocolRuntime::shutdown` abort-ит control task перед dataplane shutdown. Нужно проверить, что нет обязательных событий/flush, которые теряются при таком порядке.
-6. Статические snapshots переживают runtime. Повторный запуск в том же процессе и factory recreation требуют отдельного теста/подтверждения.
-7. Diagnostics, metrics и TUNCONF helper нельзя переносить одним блоком.
-8. Для диагностического кандидата выполнен поиск внешних ссылок по Rust-дереву пакета; остаётся отдельно найти producer SYSCALLS_BROADCAST и проверить все feature/build-script/generated-code потребители перед его переносом.
+1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
+2. GETCONF и DISCONNECT используют порядок per-password epoch mutex → DB lock; preliminary GETCONF DB read завершается до захвата epoch mutex. В проверенных web_panel callers DB write scope освобождается до credential refresh/drop/epoch cleanup. Обратный DB → epoch захват не найден.
+3. Public `App.sessions` и dataplane `HotSession` — два состояния с ручной синхронизацией через commands/events. Полная карта переходов и bounded queues приведена в §9.5; restart boundary — в §9.6; cancellation и in-flight handlers — в §9.7. Delivery/generation semantics требуют отдельного решения.
+4. `Session.cancel_token` создаётся и отменяется, но потребителя в 23 проверенных Rust-файлах rust-server/src не найдено. Не считать его рабочей отменой session tasks; не удалять без проверки внешних consumers.
+5. `drop_all_sessions` при штатном завершении main вызывается после `ProtocolRuntime::shutdown`: dataplane queue к этому моменту уже закрыта, поэтому DropSession commands могут не доставляться. Это безопасно только в данном shutdown path, поскольку engine уже остановлен; функция не является подтверждённым синхронным способом очистить живой engine.
+6. `ProtocolRuntime::shutdown` abort-ит control task перед dataplane shutdown. Внутренние ControlEvents, созданные во время завершения, не гарантированно обработаются. Дополнительно engine не делает финальный publish_counters при panic/restart/shutdown; см. §9.7.
+7. Статические snapshots переживают runtime. Повторный запуск в том же процессе и factory recreation требуют отдельного теста/подтверждения.
+8. Diagnostics, metrics и TUNCONF helper нельзя переносить одним блоком.
+9. Для диагностического кандидата выполнен поиск внешних ссылок по Rust-дереву пакета; producer SYSCALLS_BROADCAST в проверенном Rust-дереве отсутствует. Это отдельный defect/decision, а не основание менять поведение при переносе.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
@@ -791,23 +801,23 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Тесты внутри protocol.rs не доказывают корректность всех межмодульных сценариев. Для crypto, DTLS, RouteTable и wire fragmentation обязательны тесты соседних модулей.
 
-## 12. Пересмотренный порядок декомпозиции
+## 12. Порядок декомпозиции после lifecycle/restart audit
 
-Старое предложение «перенести diagnostics 77–608 первым действием» отменено.
+Этот порядок — рекомендуемая последовательность структурных этапов, а не разрешение на изменение кода. Перед первым переносом всё ещё требуется снять baseline именно с целевой ветки и проверить точные feature/target settings.
 
-Безопасный порядок нельзя утвердить до symbol-level анализа. Предварительная последовательность:
+1. **Characterization tests до переноса lifecycle-кода.** Зафиксировать ReplayState границы, queue saturation/partial delivery, restart boundary, stale ControlEvents, in-flight handler после удаления Session, overflow cleanup и финальную публикацию traffic counters. Эти тесты должны описывать текущую семантику; изменение поведения оформлять отдельно.
+2. **ReplayState → protocol/replay.rs.** Самый узкий кандидат: нет внешних Rust callers вне protocol.rs, нет DB/App/Tokio/RouteTable/PacketOutput/crypto-key зависимостей. Сохранить алгоритм, visibility и вызовы HotSession без изменения.
+3. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить прежний путь через re-export; lock_password_epoch и другие App/DB helpers оставить в control plane. Не объединять этот перенос с engine EpochValue cache.
+4. **Diagnostics decomposition — только после решения по SYSCALLS_BROADCAST.** Не переносить диапазон 77–608 одним блоком. Отделить read-only listeners, producers, shared metrics и TUNCONF. Отсутствующий SyscallsFrame producer оформить отдельной задачей; перенос listener не должен маскировать отсутствие producer.
+5. **Stream state.** Сначала определить API между stream control state и engine-owned HotSession/RouteTable; переносить только после этого boundary.
+6. **Control-plane handlers (GETCONF/GETWORKERS/DISCONNECT).** После сохранения sequence diagrams, lock-order map и characterization tests. Не менять auth, epoch update, DB transaction, queue delivery и route activation одновременно.
+7. **Session/CredentialSet lifecycle.** Поздний этап: Session — публичный межслойный контракт; Session.cancel_token пока не имеет потребителя; HotSession/HotSessionCold тесно связаны с ProtocolEngine; credentials builder зависит от App DB, derived key cache и snapshots. Сначала решить cancellation contract, engine-generation tagging и final counter flush, затем проектировать модульные API. Сохранять прежний public path через re-export, если тип перемещается.
+8. **Runtime/factory/snapshots и ControlEvent lifecycle.** После интеграционных restart tests. Не менять очереди, snapshot semantics, engine-generation semantics и restart policy в одном коммите.
+9. **ProtocolEngine и DataplaneLogic — последними.** Это ядро, от которого зависят packet IO, HotSession, RouteTable, metrics, crypto и runtime supervisor.
 
-1. Снять baseline, составить полный список symbols/callers/imports и feature gates по целевой ветке.
-2. Отдельно проанализировать metrics и диагностические producers; отделить `pad_tunconf` и метрики от listeners.
-3. Если найден узкий и реально независимый блок — перенести только его, не весь диапазон.
-4. Отдельно извлечь ReplayState как узкий внутренний модуль после boundary/reference-model проверки; OutState оставить при HotSession, RTP/SRTP helpers не извлекать до отдельного анализа crypto/packet boundary.
-5. Session/Credentials/Epoch: field/consumer map добавлена в §9.4. Первым потенциальным переносом из этой группы считать только `PasswordEpochState`/`PasswordEpochSlot` с re-export прежнего пути; lock helpers оставить при App/control plane. `Session` — публичный межслойный контракт; `HotSession`/`HotSessionCold` пока оставить в engine; CredentialSet builder/snapshot требуют отдельного API boundary.
-6. Stream state — после формального интерфейса к engine-owned HotSession/RouteTable.
-7. Control plane (GETCONF/GETWORKERS/DISCONNECT) — после sequence diagrams и lock-order audit.
-8. Runtime/factory/snapshots — после lifecycle tests.
-9. ProtocolEngine и DataplaneLogic — последними.
+Старое предложение «перенести diagnostics 77–608 первым действием» отменено. ReplayState остаётся первым реальным кандидатом на структурный перенос, но только после characterization tests и проверки текущего baseline.
 
-Порядок может быть изменён после реального графа зависимостей. Не начинать декомпозицию по одному только этому списку.
+Для каждого этапа diff должен содержать только переносы, импорты и минимальные изменения visibility. Любое исправление найденных lifecycle/accounting defects — отдельный согласованный этап. После запуска CI работу остановить и дождаться результата пользователя.
 
 ## 13. Вывод и критерий готовности
 
