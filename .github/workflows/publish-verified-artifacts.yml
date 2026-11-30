@@ -44,11 +44,6 @@ jobs:
           run-id: 46464234953
           path: ${{ runner.temp }}/client
 
-      - name: Install PowerShell
-        uses: PowerShell/PowerShell@v1
-        with:
-          powershell-version: '7.4'
-
       - name: Install verified artifacts and verify provenance
         shell: pwsh
         run: |
