@@ -281,7 +281,7 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 | Variant | Producer | Consumer effect |
 |---|---|---|
 | SessionCreated | publish_created_session | control_loop вставляет Arc<Session> в App.sessions после prune/limit checks. |
-| Payload | publish_created_session; place_new_session | control_loop запускает отдельную task, которая позже повторно ищет public Session и вызывает control payload handler. |
+| Payload | publish_created_session (через place_new_session при создании/замене HotSession); handle_existing (для последующих control payloads существующей HotSession) | control_loop запускает отдельную task, которая позже повторно ищет public Session и вызывает control payload handler. |
 | SessionClosed | remove_slot_with_reason | control_loop удаляет App.sessions по session_id и отменяет Session token. |
 | IngressBeforeTunnel | handle_existing | control_loop запускает отдельную task для pre-tunnel ingress; handler затем ставит InjectTun command. |
 | StreamRepair | reconcile_streams | control_loop пишет WARN log с password tag, generation, missing workers and carrier counts. |
