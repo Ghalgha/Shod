@@ -933,7 +933,15 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 7. Проверить diff: только переносы, импорты и минимальные изменения visibility.
 8. После запуска CI остановиться и дождаться результата пользователя.
 
-Тесты внутри protocol.rs не доказывают корректность всех межмодульных сценариев. Для crypto, DTLS, RouteTable и wire fragmentation обязательны тесты соседних модулей.
+Соседние suites, проверенные по отдельным файлам и SHA из source manifest:
+
+- RouteTable (tun/tun_device.rs): `refill_accumulates_intervals_under_100_microseconds`, `route_table_supports_all_stream_scales`, `unregister_is_registration_exact`, `compacted_session_slot_is_updated`, `foreign_subnet_is_rejected`, `route_table_supports_addresses_across_the_full_slash16`, `replacement_transport_atomically_keeps_one_logical_worker`, `downlink_cursor_round_robin_rotates_streams`, `downlink_new_tcp_flows_rotate_without_tick_pinning`, `downlink_tcp_flow_stays_in_burst_then_rotates`, `downlink_small_udp_flow_stays_pinned_for_game_latency`, `downlink_bulk_udp_with_small_packets_is_not_pinned`, `downlink_game_flow_with_large_packets_stays_pinned`, `ipv4_and_ipv6_packet_key_resolution`, `test_downlink_user_benchmark_artificial_ping_scenarios_36_and_99_streams`.
+- Fragmentation/reassembly (shared/wire_protocol.rs): `test_frag_roundtrip_1500_mtu`, `test_frag_roundtrip_max_packet_and_oversize_rejected`, `test_frag_wire_ceiling_and_duplicates`, `test_frag_slot_timeout_recovery`, `test_frag_peers_with_same_packet_id_do_not_mix`, `test_frag_rejects_inconsistent_lengths`.
+- Packet buffers/pool (packet/packet.rs): `tun_mtu_is_the_shared_safe_default`, `packet_pool_is_bounded_and_recovers_buffers`, `packet_pool_discards_excess_idle_storage`, `ipv6_dst_slot_extraction`.
+- Tokio IO/PacketSink (transport/tokio_io.rs): `datagram_mode_labels_identify_active_syscalls`, `fatal_tun_write_errors_are_classified_narrowly`, `fair_share_allocation_and_control_slot_reservation`, `packet_queues_and_socket_buffers_have_bounded_latency_budgets`, `recvmsg_preserves_udp_payload_and_peer_address`, `tun_sink_accepts_a_valid_ipv4_packet` (последний ignored и требует CAP_NET_ADMIN/Linux TUN).
+- DTLS (shared/dtls.rs): `rfc5764_dtls_srtp_key_exchange_roundtrip`, `a_pinned_fingerprint_that_does_not_match_is_rejected`, `a_forged_server_flight_is_rejected`, `rfc5764_dtls_srtp_key_exchange_with_app_data_roundtrip`, `dtls12_client_hello_matches_boring_ssl_calls_wire_format`, `dtls12_client_hello_rebuild_keeps_identical_format`, `multiplexing_boundaries_match_rfc7983`, `dtls12_truncated_client_hello_is_rejected`, `extension_helpers_update_in_place`, `extract_client_hello_random_matches`, `use_srtp_matches_the_boring_ssl_wire_format`.
+
+Эти suites подтверждают внутренние контракты соседних компонентов, но не доказывают их интеграционную корректность через ProtocolEngine. Отдельно нужны integration tests на RouteTable registration ↔ HotSession lifecycle, PacketOutput backpressure/drop ↔ counter publication, fragmented ingress ↔ source validation/accounting, DTLS handshake ↔ negotiated map ↔ legacy admission, и shutdown drain/timeout.
 
 ## 12. Порядок декомпозиции после lifecycle/restart audit
 
