@@ -679,6 +679,7 @@ Session.password — неизменяемый String, задаваемый в Se
 - dataplane::spawn создаёт один OS thread, один Tokio current-thread runtime, один command_rx и один DataplaneHandle.
 - После первого успешного запуска последующие ошибки/panic внутри run_dataplane перехватываются внешним catch_unwind; supervisor ждёт backoff (1–30 секунд) и повторно вызывает run_dataplane в том же thread/runtime.
 - На каждой попытке заново создаётся TokioIo и вызывается logic_factory(), который создаёт новый ProtocolEngine.
+- SESSION_ID_COUNTER и ROUTE_REGISTRATION_COUNTER — module-static AtomicU64; они не принадлежат ProtocolEngine и не сбрасываются при его внутреннем restart. Поэтому в рамках одного процесса новые HotSession получают новые session IDs, а новые registrations — новые registration IDs. Полный process restart сбрасывает эти счётчики.
 - command_rx и command_tx не пересоздаются: receiver передаётся в run_dataplane по &mut и остаётся у supervisor между попытками. Поэтому очередь dataplane-команд переживает внутренний restart.
 - Первичная ошибка до первого успешного старта не приводит к такому retry loop: spawn возвращает ошибку запуска.
 - Status watch обновляется после окончательного выхода supervisor, а не на каждой внутренней попытке. Пока dataplane восстанавливается, main не получает отдельного status event о каждом падении.
