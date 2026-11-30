@@ -944,7 +944,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 
 
-### 9.16. Traffic accounting для orphan HotSession
+### 9.16. Traffic accounting после удаления App.sessions
 
 Проверено по HotSession::publish_counters, remove_slot_with_reason, всем путям удаления App.sessions и flush_traffic.
 
@@ -982,7 +982,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 18. ACTIVE_SESSIONS_GAUGE не пересоздаётся при internal engine restart, хотя Slab становится пустым; monitoring может показывать phantom sessions. HOT_SESSION_CAPACITY_GAUGE — high-water mark; control_loop IO delta baseline также переживает restart. См. §9.14.
 19. refresh_credentials публикует CREDENTIALS_SNAPSHOT до ReplaceCredentials enqueue; при queue failure текущий engine и будущий engine после restart могут видеть разные credential sets. GETCONF также выполняет DB/public mutations и несколько независимых command enqueues без rollback. См. §9.4 и §9.5.
 20. GETWORKERS обновляет public desired_stream_count, но UpdateDesiredStreams не помечает stream_inventory_dirty; reconcile может использовать старое число до 60-секундного resync, а enqueue error игнорируется. См. §9.15.
-21. flush_traffic обходит только App.sessions; orphan HotSession, у которой public entry уже удалена, может продолжать накапливать counters в detached Arc<Session>, которые не попадут в DB и будут потеряны при drop. См. §9.16.
+21. flush_traffic обходит только App.sessions; после удаления public entry финальные counters могут остаться в detached Arc<Session> даже при успешной доставке DropSession/DisconnectPassword и не попасть в DB. См. §9.16.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
