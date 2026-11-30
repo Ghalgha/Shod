@@ -898,6 +898,20 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 Это указывает на неактивную/незавершённую функцию stream-debug в проверенном серверном коде, а не на доказанный дефект dataplane packet path. Не удалять её в рамках декомпозиции: сначала проверить предполагаемый продуктовый контракт и наличие внешнего потребителя вне rust-server/src. Для карты модулей не считать StreamDebugMetrics уже доказанным независимым диагностическим API.
 
 
+
+### 9.14. Process-static gauges и restart baseline
+
+Проверено по ProtocolEngine::new/session_added/session_removed/publish_memory_gauges, ProtocolEngine::on_io_counters и control_loop.
+
+- ACTIVE_SESSIONS_GAUGE — process-static AtomicU64. session_added делает fetch_add, session_removed — checked fetch_sub. ProtocolEngine::new не устанавливает gauge в self.sessions.len() и не сбрасывает его.
+- При внутреннем restart старый ProtocolEngine уничтожается вместе с HotSession без session_removed для каждой записи (см. §9.6/§9.7), а новый engine создаётся с пустым Slab. ACTIVE_SESSIONS_GAUGE сохраняет прежнее значение. Новые sessions добавляют значение поверх stale baseline; удаление всех новых sessions возвращает gauge к прежнему phantom count. Поэтому monitoring hot_sessions может оставаться завышенным после internal restart.
+- ENGINE_EPOCHS_GAUGE, STREAM_REPAIRS_GAUGE и STREAM_INVENTORY_GAUGE записываются через store в publish_memory_gauges, который вызывается в constructor; эти gauges при новом engine обновляются по пустым maps. ACTIVE_SESSIONS_GAUGE отличается и не сбрасывается.
+- HOT_SESSION_CAPACITY_GAUGE обновляется через fetch_max, поэтому это high-water mark capacity с момента старта процесса, а не текущая capacity после shrink/compaction. Если monitoring трактует поле как текущую ёмкость, название/семантика расходятся; возможно, high-water mark задуман намеренно.
+- control_loop хранит last_io локально и переживает dataplane restart; ProtocolEngine.last_io_counters создаётся заново с IoCounters::default(). При первом IoCounters event нового engine control_loop сравнивает новые counters с предыдущими значениями старого engine через saturating_sub. Первое приращение после restart может не попасть в WARN delta, после чего last_io обновляется на новое значение и последующие increments учитываются.
+
+Это metrics/logging consistency issues, не packet routing defects. Не сбрасывать static gauges и не менять delta semantics вместе с декомпозицией. Добавить characterization tests: engine с N sessions → restart/new empty engine → проверить ACTIVE_SESSIONS_GAUGE; отдельно проверить capacity gauge как high-water mark; error counters до/после restart и первый IoCounters event.
+
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
@@ -917,6 +931,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 14. control_loop ждёт semaphore permit внутри serial receive loop; при 128 активных jobs останавливает dequeue всех типов ControlEvent. Это создаёт head-of-line blocking → ControlEvent queue saturation → try_send losses; см. §9.11.
 15. StreamRepairRound orphan TTL применён только к active rounds; inactive entries удерживаются без срока и могут накапливаться по уникальным password/generation/salt. См. §9.12.
 16. stream_debug_active и StreamDebugMetrics не имеют найденного включающего/читающего потребителя в 23 Rust-файлах rust-server/src; debug_enabled остаётся false, snapshot/reset не вызываются. См. §9.13.
+17. ACTIVE_SESSIONS_GAUGE не пересоздаётся при internal engine restart, хотя Slab становится пустым; monitoring может показывать phantom sessions. HOT_SESSION_CAPACITY_GAUGE — high-water mark; control_loop IO delta baseline также переживает restart. См. §9.14.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
