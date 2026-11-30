@@ -503,11 +503,87 @@ Metrics должны иметь отдельного владельца/моду
 
 **Рекомендация:** не извлекать весь RTP/SRTP block сейчас. Это более рискованный слой, тесно связанный с HotSession, DTLS admission, PacketOutput, packet buffer и wire fixtures. Сначала допустимо отдельно извлечь только ReplayState. Crypto helpers рассматривать позже как единый внутренний модуль с неизменёнными входами/выходами и обязательным сравнением byte-for-byte fixtures.
 
+### 9.4. Session, credentials и password epochs
+
+Проверено по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8, main.rs SHA 68a5e48cbb3193e15f5054bca28dbed85b23e0a5 и всем 23 Rust-файлам rust-server/src на целевой ветке.
+
+#### Владение и назначение типов
+
+| Тип/состояние | Поля и владелец | Вывод для декомпозиции |
+|---|---|---|
+| Session (753–817) | Публичный объект в App.sessions: DashMap<u64, Arc<Session>>. Содержит immutable identity (id, address, password, created_at, is_srtp), generation/salt, worker/desired streams, tunnel IP, activity/traffic counters, flags, stream debug и CancellationToken. | Не dataplane hot state. Его используют control plane, janitors, web panel и lifecycle handlers. Сохранить публичный путь/совместимость при любом переносе. |
+| HotSessionCold (1049–1056) | Dataplane-owned cold metadata: password, generation, salt, wrap key, Arc<Session>, optional outbound key. | Связывает hot session с public Session и credential identity; не извлекать отдельно от lifecycle HotSession. |
+| HotSession (1058+) | Элемент ProtocolEngine.sessions: Slab<HotSession>; peer/local endpoint, AES/HMAC state, OutState, ReplayState, tunnel/route registration, worker state, counters, cold metadata. | Только dataplane; согласован с by_peer, by_id, RouteTable и engine callbacks. Оставить в engine-модуле на ранних этапах. |
+| Credential / CredentialSet (около 819–850) | Immutable credentials, собранные в Arc<CredentialSet>: password, derived key, AES/HMAC и deterministic DTLS client/server keys. Engine читает entries при admission. | Не смешивать с public Session или App epoch mutex. Это engine credential snapshot. |
+| PasswordEpochSlot / PasswordEpochState (614–655) | В App.password_epochs: DashMap по password → Arc slot; slot содержит Tokio Mutex состояния generation+salt и AtomicU64 last_used_ms. | State primitive можно рассматривать отдельно, но lock helpers зависят от App, DashMap и Session. |
+| ProtocolEngine.epochs: HashMap<String, EpochValue> | Отдельный engine-owned cache, где EpochValue хранит только last_seen_ms. | Это НЕ PasswordEpochState и не авторитетное generation/salt состояние. Не объединять эти два «epoch» слоя. |
+
+#### Создание, синхронизация и удаление сессий
+
+1. ProtocolEngine::create_legacy_session создаёт HotSession::legacy; конструктор создаёт связанный Arc<Session> и кладёт его в HotSessionCold.public.
+2. Engine вставляет HotSession в Slab и обновляет by_peer/by_id.
+3. publish_created_session отправляет ControlEvent::SessionCreated и затем Payload через bounded mpsc с try_send; ошибки обоих отправлений игнорируются.
+4. control_loop обрабатывает SessionCreated и вставляет public Session в App.sessions; Payload запускается отдельной задачей через semaphore.
+5. При удалении remove_slot_with_reason engine очищает индексы/route, отменяет public token и отправляет SessionClosed через try_send; ошибка также игнорируется. Control loop удаляет запись из App.sessions, если событие дошло.
+6. Control-plane helpers (drop_password_sessions, drop_all_sessions, drop_exact_session, stale-session purge) также самостоятельно отправляют команды и удаляют записи App.sessions.
+
+**Подтверждённый риск:** поскольку lifecycle events отправляются неблокирующим try_send в канал ёмкостью 1024 и send errors игнорируются, при переполнении/закрытии канала SessionCreated или SessionClosed может быть потерян. Тогда App.sessions и engine Slab могут временно расходиться. Это риск существующей реализации, а не доказанный частый runtime-дефект. Любое извлечение Session/lifecycle должно сохранить порядок и отдельно решить, требуется ли обработка отказа отправки; менять поведение без отдельного разрешения нельзя.
+
+#### Credentials: источник и обновление
+
+- build_credentials читает DB и собирает непустой main password и все непустые password keys из db.passwords; дедуплицирует их.
+- Для ключей используется App.derived_keys (DashMap): удаляются записи для отсутствующих в DB ключей, недостающие wrap keys вычисляются через derive_wrap_key.
+- Для каждого ключа заранее создаются AES/HMAC и deterministic DTLS key material.
+- refresh_credentials строит новый Arc CredentialSet, публикует его в статический CREDENTIALS_SNAPSHOT, затем отправляет ProtocolCommand::ReplaceCredentials.
+- Engine при ReplaceCredentials удаляет HotSession, пароль которой отсутствует в новом наборе, и только затем заменяет собственный Arc CredentialSet.
+- Admission дополнительно проверяет DB: deactivated/expired password отклоняется независимо от наличия derived credential entry.
+
+Внешние вызовы refresh_credentials_report обнаружены в web_panel auth/clients/groups/settings. Проверенные handlers сначала завершают DB write scope и ожидание persistence, затем вызывают refresh. Прямого пути «держать DB write guard и затем ждать refresh_credentials» в этих callers не найдено. Сам refresh_credentials после получения DB snapshot не делает дополнительных async операций до публикации snapshot и enqueue команды.
+
+#### Два независимых epoch слоя и очистка
+
+**App-side authorization epoch:**
+- PasswordEpochState содержит только generation_id и session_salt; admit заменяет их, если пара отличается.
+- lock_password_epoch получает/создаёт slot, захватывает owned Tokio Mutex, обновляет last_used_ms, затем проверяет, что тот же Arc всё ещё лежит в DashMap. Если slot был удалён во время ожидания, helper повторяет цикл.
+- lock_existing_password_epoch делает аналогичную проверку для DISCONNECT.
+- handle_getconf использует per-password mutex для сериализации admission; handle_disconnect использует тот же mutex перед проверкой DB и авторизации.
+- forget_idle_password_epoch и password_epoch_sweeper удаляют slot только при отсутствии public Session с этим password. Sweeper повторно проверяет TTL внутри remove_if; интервал 5 минут, idle TTL 60 минут. last_used_ms — время Unix ms, не engine monotonic time.
+
+**Engine-side activity epoch cache:**
+- При GETCONF на существующей HotSession обновляется self.epochs[password].last_seen_ms, если запись существует.
+- SetAuthoritativeEpoch удаляет HotSession с несовпадающей generation/salt, вставляет/обновляет EpochValue и публикует snapshot.
+- sweep_idle_epochs запускается с интервалом 5 минут; сохраняет пароли активных HotSession и неактивные записи младше 60 минут.
+- EPOCHS_SNAPSHOT содержит только копию этой engine activity map для последующего engine factory. Он не содержит App-side mutex state.
+
+#### Проверенный lock order
+
+| Сценарий | Фактический порядок | Что удерживается одновременно |
+|---|---|---|
+| GETCONF preliminary | DB read → release | Только предварительная проверка credentials/worker limit; guard освобождён до epoch lock. |
+| GETCONF admission | per-password epoch mutex → DNS read → DB write | DB write scope включает повторную авторизацию, обновление Session identity, purge stale/replaced sessions, routing/IP selection и persistence submit. |
+| DISCONNECT | per-password epoch mutex → DB read → release → App.sessions scan/command/removal | DB guard освобождается до отправки DisconnectPassword и удаления public sessions. |
+| Credentials refresh в web panel | DB write/update → release → persistence wait → DB read в build_credentials → publish snapshot → try_send ReplaceCredentials | В проверенных clients/groups/settings callers DB guard не удерживается при refresh. |
+| Epoch cleanup | DashMap remove_if → проверка App.sessions | Tokio epoch mutex не захватывается; Arc identity validation в lock helper защищает от продолжения с уже заменённым slot при удалении во время ожидания. |
+
+В GETCONF DB write guard удерживается при вызове purge_stale_password_sessions и purge_replaced_worker_sessions. Первая функция может вызвать log_event; проверенная реализация log_event берёт только отдельный std Mutex App.logs, освобождает его и не обращается к DB. Purge также использует DashMap App.sessions, CancellationToken и command (non-blocking try_send), без дополнительного DB lock и без await. Поэтому найдено удлинение DB critical section, но **не доказан обратный lock order или deadlock**.
+
+Epoch guard в GETCONF освобождается явно на строке 5099 после отправки команд ответа. ControlWriter::write — async-обёртка над синхронным command/try_send, не socket write и не ожидание фактической отправки. После DB scope и освобождения epoch guard возможен вызов refresh_credentials.
+
+В проверенных путях не найдено захвата epoch mutex при уже удерживаемом DB guard. Это вывод по всем 23 Rust-файлам rust-server/src на указанной ветке, не формальная гарантия для будущих изменений или non-Rust/generated code.
+
+#### Вывод по декомпозиции
+
+- Session — публичный межслойный контракт; возможен перенос только с сохранением прежнего пути через re-export и без изменения atomic/mutex semantics.
+- HotSession и HotSessionCold должны оставаться вместе с ProtocolEngine на первом этапе.
+- CredentialSet и Credential — immutable engine data, но builder/snapshot/refresh тесно связаны с App DB, derived key cache и dataplane commands; извлекать только после отдельного API boundary.
+- PasswordEpochState — самый узкий примитивный кандидат. PasswordEpochSlot можно вынести вместе с ним при сохранении прежнего публичного пути. lock_password_epoch, lock_existing_password_epoch, current_password_epoch и purge helpers пока не являются самостоятельным модулем: они зависят от App, Session и DB.
+- Не менять одновременно структуру модулей, epoch semantics, lifecycle event delivery и credential refresh behavior.
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Старое утверждение об отсутствии логирования под DB lock было ошибочным.
-2. GETCONF удерживает per-password epoch guard в ходе DB/authorization flow. Порядок epoch lock → DB lock должен быть зафиксирован и проверен на всех альтернативных путях.
-3. Public `App.sessions` и dataplane `HotSession` — два состояния с ручной синхронизацией через commands/events. Нужна таблица переходов для create/replace/drop/disconnect/reconnect.
+2. GETCONF и DISCONNECT используют порядок per-password epoch mutex → DB lock; preliminary GETCONF DB read завершается до захвата epoch mutex. В проверенных web_panel callers DB write scope освобождается до credential refresh/drop/epoch cleanup. Обратный DB → epoch захват не найден; GETCONF удерживает DB write guard во время purge/logging, но log_event не берёт DB lock.
+3. Public `App.sessions` и dataplane `HotSession` — два состояния с ручной синхронизацией через commands/events. `SessionCreated`/`SessionClosed` отправляются через bounded `try_send` с игнорированием ошибок; потеря lifecycle event может рассинхронизировать реестры. Нужна таблица переходов и отдельное решение по backpressure/error handling.
 4. `drop_all_sessions` посылает DropSession commands, затем отменяет public tokens и очищает App.sessions. Нужно сохранить порядок и обработать возможное отклонение команд так же, как сейчас.
 5. `ProtocolRuntime::shutdown` abort-ит control task перед dataplane shutdown. Нужно проверить, что нет обязательных событий/flush, которые теряются при таком порядке.
 6. Статические snapshots переживают runtime. Повторный запуск в том же процессе и factory recreation требуют отдельного теста/подтверждения.
@@ -553,7 +629,7 @@ Metrics должны иметь отдельного владельца/моду
 2. Отдельно проанализировать metrics и диагностические producers; отделить `pad_tunconf` и метрики от listeners.
 3. Если найден узкий и реально независимый блок — перенести только его, не весь диапазон.
 4. Отдельно извлечь ReplayState как узкий внутренний модуль после boundary/reference-model проверки; OutState оставить при HotSession, RTP/SRTP helpers не извлекать до отдельного анализа crypto/packet boundary.
-5. Затем типы Session/Credentials/Epoch — только после карты всех полей App и всех consumers.
+5. Session/Credentials/Epoch: field/consumer map добавлена в §9.4. Первым потенциальным переносом из этой группы считать только `PasswordEpochState`/`PasswordEpochSlot` с re-export прежнего пути; lock helpers оставить при App/control plane. `Session` — публичный межслойный контракт; `HotSession`/`HotSessionCold` пока оставить в engine; CredentialSet builder/snapshot требуют отдельного API boundary.
 6. Stream state — после формального интерфейса к engine-owned HotSession/RouteTable.
 7. Control plane (GETCONF/GETWORKERS/DISCONNECT) — после sequence diagrams и lock-order audit.
 8. Runtime/factory/snapshots — после lifecycle tests.
