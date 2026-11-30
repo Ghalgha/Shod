@@ -35,18 +35,24 @@
 
 ## 2. Проверенная архитектура выполнения
 
+Последовательность запуска по `main.rs`:
+
 ```text
 main.rs / App
+  ├─ run_dpi_server() [Tokio task]
+  ├─ run_syscalls_server(App) [Tokio task]
   ├─ protocol::start(App)
   │    ├─ build_credentials(App)
   │    ├─ publish credential/epoch snapshots
   │    ├─ dataplane::spawn(config, engine_factory)
-  │    │    └─ ProtocolEngine
-  │    │         ├─ on_udp -> DTLS / existing session / unknown legacy
-  │    │         ├─ on_tun -> tunnel route -> downlink
-  │    │         ├─ on_command -> ProtocolCommand
-  │    │         └─ on_tick -> expiry / stream reconcile / compaction
-  │    └─ control_loop(App, ControlEvent receiver)
+  │    │    └─ отдельный поток shod-dataplane
+  │    │         └─ Tokio current_thread runtime
+  │    │              └─ ProtocolEngine
+  │    │                   ├─ on_udp -> DTLS / existing session / unknown legacy
+  │    │                   ├─ on_tun -> tunnel route -> downlink
+  │    │                   ├─ on_command -> ProtocolCommand
+  │    │                   └─ on_tick -> expiry / stream reconcile / compaction
+  │    └─ control_loop(App, ControlEvent receiver) [Tokio task]
   │         ├─ session lifecycle -> App.sessions
   │         ├─ Payload -> GETCONF / GETWORKERS / DISCONNECT
   │         ├─ IngressBeforeTunnel -> ensure_control_tunnel -> InjectTun
@@ -54,20 +60,20 @@ main.rs / App
   │         └─ IoCounters -> log
   ├─ session_janitor(App)
   ├─ password_janitor(App)
-  ├─ run_dpi_server()
-  └─ run_syscalls_server(App)
+  └─ password_epoch_sweeper(App)
 ```
 
-**Dataplane** выполняет синхронные callbacks `DataplaneLogic` и владеет изменяемым состоянием `ProtocolEngine`. Он не должен ожидать async DB-lock или выполнять тяжёлые операции control plane.
+**Dataplane** выполняет синхронные callbacks `DataplaneLogic` и владеет изменяемым состоянием `ProtocolEngine`. Он работает в отдельном потоке с Tokio runtime `current_thread`; callbacks `on_udp`, `on_tun`, `on_command` и `on_tick` вызываются синхронно внутри dataplane. Эти callbacks не выполняют async DB-операции.
 
-**Control plane** — Tokio-задача и ограниченные обработчики. Она работает с `App`, DB и публичными `Session`, проверяет credentials и посылает команды в dataplane.
+**Control plane** — отдельная Tokio-задача `control_loop`. Она работает с `App`, DB и публичными `Session`; обработчики `Payload` выполняют управляющие операции и взаимодействуют с dataplane через команды. Проверки credentials различаются по типу запроса: `GETCONF` проверяет credentials и условия допуска по актуальной password epoch; `GETWORKERS` использует результат проверки для определения worker limit, но не отклоняет запрос при ошибке проверки; `DISCONNECT` проверяет привязку requester к паролю и актуальной эпохе, но отдельно не проверяет деактивацию и срок действия клиентского пароля.
+
+Обработчики `Payload` и `IngressBeforeTunnel` запускаются через `tokio::spawn` с общим semaphore limit `CONTROL_TASK_CAPACITY = 128`. Ожидание свободного permit происходит непосредственно в цикле чтения `ControlEvent`. Поэтому при исчерпании всех 128 разрешений цикл перестаёт извлекать события из очереди, включая события жизненного цикла сессий (`SessionCreated` и `SessionClosed`); это создаёт head-of-line blocking для control plane.
 
 Связь между плоскостями асинхронная:
 - dataplane → control plane: bounded `mpsc::Sender<ControlEvent>`;
 - control plane → dataplane: `DataplaneHandle::try_send(ProtocolCommand)`.
 
 Команды могут не попасть в очередь, если dataplane остановлен или очередь заполнена. Это часть поведения, а не деталь реализации.
-
 ## 3. Состояние и владение
 
 | Состояние | Фактический владелец | Синхронизация | Риск при переносе |
