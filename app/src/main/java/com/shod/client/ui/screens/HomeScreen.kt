@@ -5,6 +5,7 @@ import com.shod.client.ui.components.appSectionCardBorderColor
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.ui.graphics.drawscope.Stroke
