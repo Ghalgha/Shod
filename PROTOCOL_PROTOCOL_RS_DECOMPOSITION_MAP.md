@@ -952,7 +952,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 - Performance fixture: `ten_clients_one_gigabit_replay_path_is_predictable`.
 - DNS: `dns_fallback_identifies_yandex_immediately_without_network`.
 
-Наличие этих unit tests не подтверждает queue saturation, реальный supervisor restart, OS-thread shutdown timeout, pending UDP drain, ControlEvent generation ordering, in-flight handler cancellation или final counter publication: такие сценарии остаются отдельными integration/characterization gaps.
+Наличие этих unit tests не подтверждает queue saturation, реальный supervisor restart, OS-thread shutdown timeout, pending UDP drain, ProtocolCommand queue drain on shutdown, ControlEvent generation ordering, 128-permit head-of-line blocking, in-flight handler cancellation, SessionCreated rejection at public limit, StreamRepairRound orphan cleanup, ACTIVE_SESSIONS_GAUGE reset, StreamDebug activation, DTLS-to-legacy admission или final counter publication: такие сценарии остаются отдельными integration/characterization gaps.
 
 Перед и после каждого перемещения:
 1. Сохранить исходный baseline и точные команды CI для затронутого package/feature/target.
@@ -978,7 +978,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Этот порядок — рекомендуемая последовательность структурных этапов, а не разрешение на изменение кода. Перед первым переносом всё ещё требуется снять baseline именно с целевой ветки и проверить точные feature/target settings.
 
-1. **Characterization tests до переноса lifecycle-кода.** Зафиксировать ReplayState границы, queue saturation/partial delivery, restart boundary, stale ControlEvents, in-flight handler после удаления Session, overflow cleanup и финальную публикацию traffic counters. Эти тесты должны описывать текущую семантику; изменение поведения оформлять отдельно.
+1. **Characterization tests до переноса lifecycle-кода.** Зафиксировать ReplayState boundaries; partial delivery и saturation обеих очередей; head-of-line blocking при 128 занятых control permits; SessionCreated rejection/overflow orphan; stale ControlEvents и engine restart; session ID/registration ID counters across restart; in-flight handler после удаления Session; shutdown command queue без drain, UDP/TUN flush и join timeout; финальную публикацию traffic counters; StreamRepairRound inactive orphan retention; ACTIVE_SESSIONS_GAUGE и IO counter baseline после restart; фактическое состояние StreamDebug. Эти тесты должны сначала описывать текущую семантику/дефекты; исправления поведения оформлять отдельно.
 2. **ReplayState → protocol/replay.rs.** Самый узкий кандидат: нет внешних Rust callers вне protocol.rs, нет DB/App/Tokio/RouteTable/PacketOutput/crypto-key зависимостей. Сохранить алгоритм, visibility и вызовы HotSession без изменения.
 3. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить прежний путь через re-export; lock_password_epoch и другие App/DB helpers оставить в control plane. Не объединять этот перенос с engine EpochValue cache.
 4. **Diagnostics decomposition — только после решения по SYSCALLS_BROADCAST.** Не переносить диапазон 77–608 одним блоком. Отделить read-only listeners, producers, shared metrics и TUNCONF. Отсутствующий SyscallsFrame producer оформить отдельной задачей; перенос listener не должен маскировать отсутствие producer.
