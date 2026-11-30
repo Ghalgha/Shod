@@ -81,7 +81,7 @@ main.rs / App
 | Hot sessions | `ProtocolEngine.sessions: Slab<HotSession>` | Один dataplane execution context, mutable callbacks | Согласованность всех индексов и маршрутов |
 | Endpoint index | `ProtocolEngine.by_peer` | Dataplane-owned | Устаревший slot/endpoint |
 | Session ID index | `ProtocolEngine.by_id` | Dataplane-owned | Согласованность с insert/remove |
-| Tunnel routes | `ProtocolEngine.routes` | Dataplane-owned | Регистрация, удаление и stale endpoint |
+| Tunnel routes | `ProtocolEngine.routes` | Dataplane-owned | Замена endpoint по `registration_id` или `worker_id`; fallback при удалении; обновление slot после compaction; при невалидном новом IP `activate_tunnel()` снимает старый маршрут, но оставляет прежние `tunnel_ip`/`registration_id` в сессии |
 | DTLS state | `dtls_handshakes`, `dtls_negotiated` | Dataplane-owned maps | TTL, bounds и endpoint identity |
 | Replay/output state | `HotSession` | Dataplane-owned | RTP wrap, duplicate/stale sequence |
 | Stream repair/inventory | Engine-owned maps/vectors | Dataplane-owned | Изоляция password + generation + salt |
