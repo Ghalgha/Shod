@@ -738,8 +738,10 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 - ProtocolRuntime::shutdown aborts control_task, затем вызывает DataplaneRuntime::shutdown.
 - DataplaneHandle::shutdown отменяет собственный dataplane CancellationToken, выставляет shutdown flag и пытается отправить Shutdown command. Dataplane loop завершает работу; supervisor выходит без внутреннего retry.
-- В main после protocol_runtime.shutdown вызывается drop_all_sessions. К этому моменту dataplane command receiver уже закрыт, поэтому отправленные DropSession могут не попасть в engine; ошибки здесь игнорируются. Это не оставляет работающий HotSession: engine уже остановлен и уничтожается. Затем App.sessions очищается, а Session.cancel_token вызывается без серверного потребителя.
-- При внутреннем restart ProtocolRuntime и control_loop не завершаются; поэтому этот cleanup path не выполняется.
+- В main после protocol_runtime.shutdown вызывается drop_all_sessions. Этот вызов идёт после попытки остановить dataplane, но завершение OS thread не гарантировано: DataplaneRuntime::shutdown ждёт join не более 1 секунды; если поток не завершился, пишет shutdown timed out, возвращает Ok(()) и оставляет JoinHandle без join. Поэтому нельзя утверждать, что engine во всех случаях уже уничтожен, а receiver закрыт. В обычном успешном завершении supervisor выходит, receiver уничтожается и DropSession-команды, отправленные позже, не доставляются; при shutdown timeout состояние требует отдельной проверки.
+- DataplaneHandle::shutdown сначала отменяет CancellationToken и выставляет shutdown flag, затем пытается поставить RuntimeCommand::Shutdown. Если очередь полна или закрыта, ошибка отправки намеренно превращается в Ok(()); завершение в норме инициируется cancellation/flag, а не гарантированной доставкой Shutdown command.
+- В конце run_dataplane выполняется ограниченный flush: UDP отправляет не более SHUTDOWN_FLUSH_SYSCALLS = 16 pending entries за один вызов, TUN flush вызывается без такого лимита. Это не эквивалентно гарантированной отправке всей UDP-очереди. Необходимо проверить семантику pending UDP slots и возможную потерю оставшихся datagrams при закрытии TokioIo.
+- При внутреннем restart ProtocolRuntime и control_loop не завершаются; поэтому process shutdown cleanup path не выполняется.
 
 #### Потеря последних traffic counters при engine restart/shutdown
 
@@ -766,8 +768,9 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 2. GETCONF и DISCONNECT используют порядок per-password epoch mutex → DB lock; preliminary GETCONF DB read завершается до захвата epoch mutex. В проверенных web_panel callers DB write scope освобождается до credential refresh/drop/epoch cleanup. Обратный DB → epoch захват не найден.
 3. Public `App.sessions` и dataplane `HotSession` — два состояния с ручной синхронизацией через commands/events. Полная карта переходов и bounded queues приведена в §9.5; restart boundary — в §9.6; cancellation и in-flight handlers — в §9.7. Delivery/generation semantics требуют отдельного решения.
 4. `Session.cancel_token` создаётся и отменяется, но потребителя в 23 проверенных Rust-файлах rust-server/src не найдено. Не считать его рабочей отменой session tasks; не удалять без проверки внешних consumers.
-5. `drop_all_sessions` при штатном завершении main вызывается после `ProtocolRuntime::shutdown`: dataplane queue к этому моменту уже закрыта, поэтому DropSession commands могут не доставляться. Это безопасно только в данном shutdown path, поскольку engine уже остановлен; функция не является подтверждённым синхронным способом очистить живой engine.
-6. `ProtocolRuntime::shutdown` abort-ит control task перед dataplane shutdown. Внутренние ControlEvents, созданные во время завершения, не гарантированно обработаются. Дополнительно engine не делает финальный publish_counters при panic/restart/shutdown; см. §9.7.
+5. `DataplaneRuntime::shutdown` ограничивает ожидание join одной секундой. При timeout он возвращает `Ok(())`, не подтверждая завершение OS thread; следовательно, последующий `drop_all_sessions` нельзя считать безусловно выполняющимся после уничтожения engine. В обычном успешном shutdown receiver закрывается после выхода supervisor, но timeout path требует отдельной проверки.
+6. `DataplaneHandle::shutdown` отменяет token/ставит shutdown flag и лишь затем пытается отправить Shutdown; Full/Closed при отправке не возвращаются как ошибка. В `run_dataplane` финальный UDP flush ограничен 16 pending entries (`SHUTDOWN_FLUSH_SYSCALLS`), тогда как TUN flush без этого лимита. Нельзя считать, что весь pending UDP output гарантированно отправлен.
+7. `ProtocolRuntime::shutdown` abort-ит control task перед dataplane shutdown. Внутренние ControlEvents, созданные во время завершения, не гарантированно обработаются. Дополнительно engine не делает финальный publish_counters при panic/restart/shutdown; см. §9.7.
 7. Статические snapshots переживают runtime. Повторный запуск в том же процессе и factory recreation требуют отдельного теста/подтверждения.
 8. Diagnostics, metrics и TUNCONF helper нельзя переносить одним блоком.
 9. Для диагностического кандидата выполнен поиск внешних ссылок по Rust-дереву пакета; producer SYSCALLS_BROADCAST в проверенном Rust-дереве отсутствует. Это отдельный defect/decision, а не основание менять поведение при переносе.
@@ -776,18 +779,22 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ## 11. Тесты и проверки после каждого будущего переноса
 
-Встроенный test module начинается на строке 5405 и продолжается до конца файла (строка 6280). Группы тестов включают:
-- legacy DB JSON migration и Main/Slot auth;
-- diagnostic request reader и лимит размера запроса;
-- public ghost TTL, authenticated idle timeout, keepalive;
-- epoch cache sweep и generation parser;
-- RTP clocks и replay wrap/duplicate/stale;
-- GETCONF wire fixture, правильный/неправильный password, single-bit mutation rejection;
-- hot session creation, duplicate handshake replacement, endpoint collision;
-- stream repair encoding/dedup/escalation/alive и multi-client isolation;
-- GETWORKERS limits/bootstrap behavior;
-- route/stream lifecycle и no-leak checks;
-- DNS fallback.
+Встроенный test module начинается на строке 5405 и продолжается до конца файла (строка 6280) в проверенной версии protocol.rs. Ниже — инвентаризация по фактическим именам тестовых функций; helper-функции и fixture constructors не включены.
+
+- Конфигурация и auth: `hot_tunnel_configuration_preserves_client_ip_and_replaces_dns`, `password_authentication_authorizes_main_and_slots`, `legacy_json_migration_with_16_char_passwords_and_ip`.
+- Диагностический протокол: `diagnostic_request_reader_accepts_128_bytes_and_rejects_more`.
+- Session TTL/maintenance: `public_auth_ghost_ttl_is_two_minutes_and_does_not_underflow`, `hot_authenticated_idle_timeout_is_ten_hours`, `idle_keepalives_are_ignored_after_refreshing_session_activity`.
+- Epoch/generation: `epoch_cache_is_swept_regularly_and_expires_after_one_hour`, `getconf_epoch_parser_is_strict`, `generation_parser_accepts_decimal_boundaries_without_timestamp_ordering`, `generation_parser_rejects_non_decimal_and_overflow_values`.
+- RTP/replay: `rtp_clocks_follow_elapsed_media_time`, `replay_window_handles_u16_wrap_and_duplicates`, `replay_window_accepts_one_hundred_thousand_packets_through_wraps`, `replay_window_rejects_deterministic_duplicates_and_stale_packets`, `replay_window_accepts_initial_sequence_in_upper_half`.
+- GETCONF/wire/crypto: `tunconf_padding_is_sized_for_audio_frames`, `client_getconf_fixture_authenticates_with_matching_password_only`, `client_getconf_fixture_rejects_every_single_bit_wire_mutation`, `client_fixture_creates_hot_session_and_control_event_through_engine`, `client_fixture_with_wrong_server_key_cannot_create_a_hot_session`.
+- Session admission/reconnect/concurrency: `duplicate_client_handshake_replaces_in_place_without_a_phantom_session`, `ten_client_endpoints_complete_the_encrypted_setup_path_without_collisions`, `reconnect_session_key_replaces_stale_and_conflicting_values`, `active_password_session_replaces_any_different_key_without_ordering`, `active_session_key_retires_every_different_session`, `concurrent_session_admission_accepts_each_new_session_key`, `disconnect_targets_requester_and_all_password_sessions`, `ten_clients_concurrent_reconnections_keep_password_identities_isolated`, `same_password_reconnections_converge_to_a_complete_generation_pair`.
+- Stream control/repair: `stream_control_payload_is_compact_and_deterministic`, `stream_repair_round_deduplicates_and_escalates_by_sequence`, `stream_repair_round_emits_alive_after_recovery`, `ten_stream_repair_rounds_converge_without_cross_client_state`, `stream_control_payload_represents_all_supported_workers`, `stream_control_payload_caps_untrusted_worker_list_at_u8_limit`, `test_bootstrap_effective_workers_prevents_phantom_max_repair`, `test_stream_descriptor_tracking_and_no_leak_on_reconnect_and_teardown`.
+- GETWORKERS: `test_two_stage_handshake_getworkers_parsing_and_limits`.
+- UDP/control flushing: `session_lease_is_control`, `udp_flushes_control_without_flushing_regular_data`.
+- Performance fixture: `ten_clients_one_gigabit_replay_path_is_predictable`.
+- DNS: `dns_fallback_identifies_yandex_immediately_without_network`.
+
+Наличие этих unit tests не подтверждает queue saturation, реальный supervisor restart, OS-thread shutdown timeout, pending UDP drain, ControlEvent generation ordering, in-flight handler cancellation или final counter publication: такие сценарии остаются отдельными integration/characterization gaps.
 
 Перед и после каждого перемещения:
 1. Сохранить исходный baseline и точные команды CI для затронутого package/feature/target.
@@ -831,6 +838,16 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 - исправлены границы Session/HotSession и тестового блока;
 - порядок декомпозиции пересмотрен.
 
-**Пробел закрыт для первого диагностического кандидата:** внешние Rust callers перечислены, прямые cross-module ссылки на DPI/metrics/syscall state перечислены, а таблица чтения/записи добавлена. При этом это не означает, что весь 6 280-строчный protocol.rs уже имеет полный field-by-field state graph. Для другого блока такой анализ требуется отдельно. Для syscall части не осталось неопределённости карты: в проверенном Rust-дереве publisher отсутствует. Это выявленный пробел реализации, который следует оформить как отдельную задачу до или после декомпозиции, но не маскировать переносом модуля. Перенос syscall listener без изменения поведения сохранит отсутствие producer.
+**Критерий готовности этой карты ещё не достигнут.** Для diagnostics-кандидата перечислены найденные внешние Rust callers и основные чтения/записи состояния, но это не полная карта всего protocol.rs. Кроме того, lifecycle/restart audit выявил неучтённые детали shutdown timeout и ограниченного UDP flush; их добавление не означает завершения анализа runtime. Для syscall части в проверенном Rust-дереве publisher не найден — это наблюдение в пределах проверенного scope, а не доказательство отсутствия producer во всех возможных build scripts, generated sources или внешних процессах.
+
+Перед объявлением карты завершённой требуется:
+1. Зафиксировать точный HEAD и SHA каждого исходника, который используется в каждом разделе, а не только трёх основных файлов.
+2. Завершить field-level ownership/read/write map для ProtocolEngine, stream inventory/repair, DTLS/crypto, RouteTable и PacketOutput.
+3. Проверить все команды ProtocolCommand и все ControlEvent: producer, queue semantics, consumer, mutation effects, failure paths.
+4. Проверить все async task boundaries, locks/atomics, cancellation, restart/shutdown и counter publication paths.
+5. Сверить таблицу тестов с фактическими #[test]/#[tokio::test] функциями и отдельно обозначить отсутствующие integration tests.
+6. Повторить cross-reference scan после исправлений и проверить, что рекомендуемый порядок декомпозиции соответствует найденным зависимостям.
+
+До закрытия этих пунктов документ считать рабочей картой аудита, а не окончательным основанием для перемещения кода.
 
 В этом изменении допускается только документация. Исходный код, тесты, workflow и CI не изменять/не запускать без отдельного разрешения.
