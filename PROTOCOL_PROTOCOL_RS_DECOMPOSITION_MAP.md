@@ -603,7 +603,7 @@ Epoch guard в GETCONF освобождается явно на строке 509
 - Для одного успешного вызова publish_created_session порядок строго SessionCreated → Payload. Для замены на том же endpoint отправка в том же sender идёт SessionClosed → SessionCreated → Payload.
 - Control loop обрабатывает SessionCreated/SessionClosed последовательно, но Payload/Ingress события превращает в отдельные задачи через Semaphore(128); обработка payload может идти параллельно и не гарантирует завершение в порядке поступления.
 - Dataplane command queue по умолчанию имеет capacity 4096 (конфиг ограничивается снизу 16); DataplaneHandle::try_send возвращает ошибку при заполненной очереди. Это отдельная очередь от control events.
-- Несколько control-plane путей намеренно игнорируют ошибки command(): drop_password_sessions, drop_exact_session, purge_stale_password_sessions, purge_replaced_worker_sessions и prune_public_sessions. Они удаляют App.sessions даже если DropSession/DropPassword не попал в dataplane queue. В таком случае HotSession может остаться без public registry; engine idle maintenance удаляет setup-сессии после 15 секунд без входящих пакетов, а с tunnel registration — после 10 часов без входящих пакетов (входящий трафик обновляет last_inbound_ms). Поэтому при продолжающемся трафике остаточная HotSession/route может сохраняться, пока не будет удалена другой командой или перезапуском.
+- Несколько control-plane путей намеренно игнорируют ошибки command(): drop_password_sessions, drop_exact_session, purge_stale_password_sessions, purge_replaced_worker_sessions и prune_public_sessions. Они удаляют App.sessions даже если DropSession/DropPassword не попал в dataplane queue. В таком случае HotSession может остаться без public registry; engine idle maintenance удаляет setup-сессии после 15 секунд без входящих пакетов, а с tunnel registration — после 10 часов без входящих пакетов (входящий трафик обновляет last_inbound_ms). Это dataplane orphan TTL; он не совпадает с public ghost TTL (120 секунд для authenticated App.sessions и 30 секунд для setup), см. §9.6.
 - Обратная сторона: если control event queue заполнена, SessionCreated/SessionClosed/Payload могут теряться независимо друг от друга. Потеря Payload после успешного SessionCreated оставляет public setup-session без GETCONF; потеря SessionCreated при доставленном Payload даёт обработку GETCONF через Arc<Session>, не зарегистрированный в App.sessions; потеря SessionClosed оставляет ghost public entry до prune. Это конкретные последствия отдельных try_send, а не утверждение, что очередь регулярно переполняется.
 - PUBLIC_SESSION_LIMIT = MAX_ACTIVE_SESSIONS + 256 (3328 против 3072); нормальный лимит public registry выше dataplane session limit, поэтому штатное ограничение не должно отбрасывать сессии при согласованных реестрах.
 
@@ -629,6 +629,70 @@ Session.password — неизменяемый String, задаваемый в Se
 - повторную отправку/восстановление потерянных lifecycle events.
 
 Для декомпозиции: сначала сохранить lifecycle behavior без изменений и добавить тесты на переходы/идентичность; затем отдельно согласовать исправление delivery/error semantics. Не менять размеры очередей, порядок команд, поведение reconnect или password mutability одновременно с переносом модулей.
+
+### 9.6. Аварийный перезапуск dataplane и восстановление
+
+Проверено по dataplane.rs SHA 4a058710c07a2f41ca1a6ee8a0fc415279a1efdb, protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8 и main.rs SHA 68a5e48cbb3193e15f5054bca28dbed85b23e0a5.
+
+#### Что реально перезапускается
+
+- dataplane::spawn создаёт один OS thread, один Tokio current-thread runtime, один command_rx и один DataplaneHandle.
+- После первого успешного запуска последующие ошибки/panic внутри run_dataplane перехватываются внешним catch_unwind; supervisor ждёт backoff (1–30 секунд) и повторно вызывает run_dataplane в том же thread/runtime.
+- На каждой попытке заново создаётся TokioIo и вызывается logic_factory(), который создаёт новый ProtocolEngine.
+- command_rx и command_tx не пересоздаются: receiver передаётся в run_dataplane по &mut и остаётся у supervisor между попытками. Поэтому очередь dataplane-команд переживает внутренний restart.
+- Первичная ошибка до первого успешного старта не приводит к такому retry loop: spawn возвращает ошибку запуска.
+- Status watch обновляется после окончательного выхода supervisor, а не на каждой внутренней попытке. Пока dataplane восстанавливается, main не получает отдельного status event о каждом падении.
+
+#### Что сохраняется и что теряется
+
+| Состояние | После внутреннего restart | Основание |
+|---|---|---|
+| App, DB, App.sessions, password_epochs, web/control tasks | Сохраняются | Это объекты внешнего процесса Tokio; ProtocolRuntime/control_loop не перезапускаются supervisor-ом dataplane. |
+| ControlEvent channel и control_loop receiver | Сохраняются | Создаются один раз в protocol::start; receiver живёт в отдельной Tokio task. |
+| Dataplane command queue | Сохраняется, включая команды, ожидающие во время backoff | command_rx живёт вне restart loop. |
+| ProtocolEngine.sessions / Slab, by_peer, by_id | Полностью теряются | ProtocolEngine::new создаёт пустые Slab и HashMap при каждой попытке. |
+| RouteTable, replay windows, RTP/SRTP state, per-session counters and tunnel registrations | Теряются | Создаются заново в ProtocolEngine::new; reconstruction из App.sessions отсутствует. |
+| Credentials snapshot | Восстанавливается | logic_factory читает latest_engine_state(), содержащий CREDENTIALS_SNAPSHOT. |
+| EPOCHS_SNAPSHOT | Восстанавливается только как HashMap password → EpochValue(last_seen_ms) | Snapshot не хранит generation_id/session_salt и не содержит HotSession. Это cache активности, не session restore. |
+| App.sessions entries от старого engine | Остаются до control event или public janitor | Внутренний restart не вызывает drop_all_sessions, SessionClosed для всех старых сессий или очистку App.sessions. |
+
+**Следствие:** после успешного внутреннего restart dataplane пуст, но public App.sessions ещё содержит Arc<Session> старого engine. Эти записи становятся ghost sessions; старые tunnel routes и replay/RTP state в новом engine отсутствуют. При новом handshake создаётся новая HotSession с новым session id, а старая public запись не сопоставляется с ней автоматически.
+
+#### Срок жизни public ghost — не 10 часов
+
+Важно различать два таймера:
+- HotSession authenticated idle timeout — 10 часов; это dataplane maintenance для живого engine.
+- Public ghost TTL — 120 секунд для Session с has_tunnel=true и 30 секунд для setup Session без tunnel. Это проверяется тестом public_auth_ghost_ttl_is_two_minutes и функцией public_session_is_stale.
+- session_janitor работает каждые 5 секунд и удаляет stale public entry, отменяя её CancellationToken. Поэтому при отсутствии дальнейших обновлений старый authenticated App.sessions entry очищается примерно через 2 минуты после последнего public last_seen, а не через 10 часов. Возможна дополнительная задержка до следующего тика janitor.
+- Если уже поставленные в ControlEvent queue старые Payload события будут обработаны после падения, они могут обновить состояние старой Session; отсчёт TTL тогда фактически пойдёт от последнего такого события.
+
+10-часовой HotSession TTL из §9.5 относится к противоположной ситуации — HotSession осталась в живом engine, хотя её App.sessions запись была удалена из control plane. Он не описывает ghost App.sessions после потери engine.
+
+#### Очереди при падении и повторном запуске
+
+- ControlEvent queue создаётся один раз в protocol::start и не очищается при dataplane restart. Уже поставленные SessionCreated, SessionClosed, Payload и другие ControlEvent могут быть обработаны control_loop после того, как старый ProtocolEngine уже исчез.
+- Это может временно зарегистрировать в App.sessions SessionCreated от уже потерянной HotSession; последующий Payload может пройти control обработку, хотя новый engine не содержит session_id. Событие не маркировано engine-generation ID, поэтому control_loop не отличает старое событие от события нового экземпляра.
+- Dataplane command queue также остаётся общей. Команды, отправленные во время backoff, сохраняют FIFO порядок и будут обработаны новым ProtocolEngine после запуска.
+- Session-targeted команды старого engine (например, SendPlain, ActivateTunnel, InjectTun, UpdateEpoch, DropSession) не найдут старый session_id в новом by_id и обычно станут no-op. Глобальные команды (например, ReplaceCredentials, SetAuthoritativeEpoch, DropPassword, BroadcastPlain) могут примениться к новому engine. Это различие важно для проверки последовательности queued commands.
+- Во время backoff очередь продолжает принимать команды, пока не заполнится; после заполнения try_send возвращает ошибку. Callers, игнорирующие эту ошибку, теряют соответствующую команду. Это уже описанный в §9.5 риск, но restart увеличивает окно, в котором он может проявиться.
+- При внутреннем restart нет восстановления session IDs, маршрутов или регистрации tunnel на основе App.sessions. Публичная запись сама по себе не может восстановить dataplane state.
+
+#### Полный restart процесса
+
+Полный restart Shod отличается от внутреннего restart dataplane: создаются новые App и ProtocolRuntime, in-memory App.sessions/password_epochs и обе очереди пусты; credentials заново строятся из DB. Активные клиентские сессии и dataplane routes не восстанавливаются из БД. Клиенты должны пройти новое подключение/GETCONF. Это не persistent-session архитектура.
+
+#### Недостающие тесты и безопасный следующий шаг
+
+В dataplane.rs не обнаружены тесты, которые симулируют panic/error после первого успешного запуска и проверяют повторное создание logic при сохранении command_rx. В protocol.rs есть тесты TTL и lifecycle отдельных переходов, но нет интеграционного теста restart boundary.
+
+До декомпозиции Session/lifecycle следует добавить тесты без изменения runtime semantics:
+1. Успешный запуск → создание сессии → принудительная ошибка/panic → новый ProtocolEngine: новый engine пуст, старый public Session удаляется janitor-ом в пределах public ghost TTL, CancellationToken отменяется.
+2. Команда с session_id старого engine в очереди во время backoff: зафиксировать ожидаемый no-op в новом engine.
+3. Глобальные команды в очереди во время backoff: зафиксировать, какие команды должны примениться к новому engine и в каком FIFO порядке.
+4. Старые ControlEvent в общей очереди: определить, должны ли они обрабатываться или отбрасываться по engine generation; сейчас generation marker отсутствует.
+5. Проверить, что после restart новый клиент может заново создать маршрут, а старый route не остаётся в новом RouteTable.
+
+Пока не менять supervisor, queue semantics, snapshots, ghost TTL или Session lifecycle. Сначала зафиксировать текущую семантику тестами, затем отдельно согласовать желаемую политику восстановления.
 
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
