@@ -579,11 +579,62 @@ Epoch guard в GETCONF освобождается явно на строке 509
 - PasswordEpochState — самый узкий примитивный кандидат. PasswordEpochSlot можно вынести вместе с ним при сохранении прежнего публичного пути. lock_password_epoch, lock_existing_password_epoch, current_password_epoch и purge helpers пока не являются самостоятельным модулем: они зависят от App, Session и DB.
 - Не менять одновременно структуру модулей, epoch semantics, lifecycle event delivery и credential refresh behavior.
 
+### 9.5. Lifecycle: создание, reconnect, epoch replacement, disconnect и удаление
+
+Проверено по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8. Это карта фактических переходов, не предложение менять протокол.
+
+#### Переходы состояний
+
+| Сценарий | Dataplane (HotSession / индексы / RouteTable) | Control plane (App.sessions / Session) |
+|---|---|---|
+| Первое успешное подключение | handle_unknown_legacy проверяет credentials, create_legacy_session создаёт HotSession и вставляет в Slab, by_peer, by_id; затем отправляет SessionCreated и Payload. | control_loop обрабатывает SessionCreated, вставляет Arc<Session> в App.sessions; затем Payload запускается отдельной задачей и доходит до handle_getconf. |
+| Первичный GETCONF принят | UpdateEpoch обновляет cold password/generation/salt; SetAuthoritativeEpoch удаляет старые HotSession этого пароля; ActivateTunnel регистрирует маршрут для carrier. Команды идут через один dataplane command queue. | handle_getconf обновляет public generation/salt, worker_id, desired_stream_count и tunnel_ip/has_tunnel; при необходимости сохраняет IP и обновляет credentials. |
+| Пакет GETCONF с тем же identity | handle_existing пропускает reconnect replacement, затем проверяет ReplayState и обрабатывает пакет существующей HotSession. | Payload обрабатывается через control_loop job; App.sessions сохраняет тот же Session. |
+| GETCONF с другой generation/salt или password на том же endpoint | getconf_reconnect_action_hot возвращает Replace; старый HotSession удаляется (включая индексы/route и cancel token), затем создаётся новая HotSession с новым id и входящей generation/salt; отправляются SessionClosed, SessionCreated, Payload. | ControlEvent-очередь обрабатывает успешно поставленные события по FIFO: старый id удаляется, новый id вставляется; затем новый Payload проходит admission. |
+| DISCONNECT | После команды DisconnectPassword engine сначала отправляет OK requester_session_id, затем удаляет все HotSession пароля, кроме requester при подборе целей? Фактический helper session_is_disconnected_password определяет точный набор по requester id и password; удаление идёт через remove_slot_with_reason. | handle_disconnect сначала авторизует requester, ставит команду, затем сам удаляет подходящие App.sessions и отменяет их tokens. SessionClosed от dataplane позднее может прийти для уже удалённых public записей и стать no-op. |
+| DropSession / DropPassword / credential removal | Команда удаляет HotSession через remove_slot_with_reason; тот очищает индексы/route, сбрасывает has_tunnel, отменяет token, отправляет SessionClosed. | Отдельные control-plane helpers нередко сразу удаляют App.sessions и отменяют token, не ожидая SessionClosed. |
+| Idle janitor | При успешной команде DropSession engine удаляет HotSession. | prune_public_sessions сначала отправляет DropSession, затем удаляет public запись; неактивная сессия удаляется и без tunnel, и с tunnel по разным TTL. |
+
+Примечание к DISCONNECT: команда сохраняет requester только для отправки подтверждения; после этого dataplane также удаляет requester session. Не трактовать requester как сохраняемую сессию.
+
+#### Порядок событий и очереди
+
+- Control event channel: bounded Tokio mpsc capacity 1024. Dataplane вызывает try_send для SessionCreated, Payload и SessionClosed; ошибки игнорируются.
+- Для одного успешного вызова publish_created_session порядок строго SessionCreated → Payload. Для замены на том же endpoint отправка в том же sender идёт SessionClosed → SessionCreated → Payload.
+- Control loop обрабатывает SessionCreated/SessionClosed последовательно, но Payload/Ingress события превращает в отдельные задачи через Semaphore(128); обработка payload может идти параллельно и не гарантирует завершение в порядке поступления.
+- Dataplane command queue по умолчанию имеет capacity 4096 (конфиг ограничивается снизу 16); DataplaneHandle::try_send возвращает ошибку при заполненной очереди. Это отдельная очередь от control events.
+- Несколько control-plane путей намеренно игнорируют ошибки command(): drop_password_sessions, drop_exact_session, purge_stale_password_sessions, purge_replaced_worker_sessions и prune_public_sessions. Они удаляют App.sessions даже если DropSession/DropPassword не попал в dataplane queue. В таком случае возможна временная (до dataplane idle sweep/restart) HotSession, отсутствующая в public registry; tunnel route также может оставаться активным до реального удаления.
+- Обратная сторона: если control event queue заполнена, SessionCreated/SessionClosed/Payload могут теряться независимо друг от друга. Потеря Payload после успешного SessionCreated оставляет public setup-session без GETCONF; потеря SessionCreated при доставленном Payload даёт обработку GETCONF через Arc<Session>, не зарегистрированный в App.sessions; потеря SessionClosed оставляет ghost public entry до prune. Это конкретные последствия отдельных try_send, а не утверждение, что очередь регулярно переполняется.
+- PUBLIC_SESSION_LIMIT = MAX_ACTIVE_SESSIONS + 256 (3328 против 3072); нормальный лимит public registry выше dataplane session limit, поэтому штатное ограничение не должно отбрасывать сессии при согласованных реестрах.
+
+#### Обнаруженный identity invariant: password в Session и HotSession
+
+Session.password — неизменяемый String, задаваемый в Session::new. set_public_epoch обновляет только generation_id и session_salt. В то же время ProtocolEngine::update_epoch обновляет HotSessionCold.password, generation_id и session_salt.
+
+При reconnect replacement ветка handle_existing создаёт новую HotSession с прежним cold.password и прежним key, хотя входящий GETCONF identity может отличаться по password (это явно включено в условие Replace). Если последующий handle_getconf авторизует переданный password и отправит UpdateEpoch, engine обновит cold.password, но связанный public Session.password останется прежним. Тогда:
+- HotSession и Session расходятся по password;
+- session_epoch_identity и control-plane фильтры продолжают видеть старый password;
+- операции, ищущие public sessions по новому password (например, drop_password_sessions и password epoch cleanup), могут не найти эту Session до последующего dataplane SessionClosed/другого удаления.
+
+Это подтверждённая несогласованность полей при достижении ветки с изменившимся password; **не доказано**, что штатный клиентский протокол намеренно использует такой reconnect. Требуется отдельное решение по инварианту: либо password immutable и reconnect с другим password должен быть отклонён/создан как полностью новая public Session, либо password должен безопасно обновляться и в public Session. Нельзя исправлять это в рамках структурного перемещения без согласования поведения и тестов.
+
+#### Недостающие тесты переходов
+
+Существующий duplicate handshake test проверяет замену HotSession на том же endpoint и наличие SessionCreated ×2, Payload ×2, SessionClosed ×1. Он не проверяет:
+- saturation control event queue и каждый вариант частично доставленной тройки событий;
+- saturation dataplane command queue и последствия игнорирования command error;
+- согласованность App.sessions с engine после DROP/DISCONNECT/epoch replacement;
+- изменение password при GETCONF reconnect и равенство public Session.password и HotSessionCold.password;
+- гонку SessionClosed/SessionCreated с janitor или control-plane DropSession;
+- повторную отправку/восстановление потерянных lifecycle events.
+
+Для декомпозиции: сначала сохранить lifecycle behavior без изменений и добавить тесты на переходы/идентичность; затем отдельно согласовать исправление delivery/error semantics. Не менять размеры очередей, порядок команд, поведение reconnect или password mutability одновременно с переносом модулей.
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Старое утверждение об отсутствии логирования под DB lock было ошибочным.
 2. GETCONF и DISCONNECT используют порядок per-password epoch mutex → DB lock; preliminary GETCONF DB read завершается до захвата epoch mutex. В проверенных web_panel callers DB write scope освобождается до credential refresh/drop/epoch cleanup. Обратный DB → epoch захват не найден; GETCONF удерживает DB write guard во время purge/logging, но log_event не берёт DB lock.
-3. Public `App.sessions` и dataplane `HotSession` — два состояния с ручной синхронизацией через commands/events. `SessionCreated`/`SessionClosed` отправляются через bounded `try_send` с игнорированием ошибок; потеря lifecycle event может рассинхронизировать реестры. Нужна таблица переходов и отдельное решение по backpressure/error handling.
+3. Public `App.sessions` и dataplane `HotSession` — два состояния с ручной синхронизацией через commands/events. Полная карта переходов, порядка событий, двух bounded queues и последствий частичной доставки приведена в §9.5. Потеря lifecycle event/command может рассинхронизировать реестры; delivery/error semantics требуют отдельного решения.
 4. `drop_all_sessions` посылает DropSession commands, затем отменяет public tokens и очищает App.sessions. Нужно сохранить порядок и обработать возможное отклонение команд так же, как сейчас.
 5. `ProtocolRuntime::shutdown` abort-ит control task перед dataplane shutdown. Нужно проверить, что нет обязательных событий/flush, которые теряются при таком порядке.
 6. Статические snapshots переживают runtime. Повторный запуск в том же процессе и factory recreation требуют отдельного теста/подтверждения.
