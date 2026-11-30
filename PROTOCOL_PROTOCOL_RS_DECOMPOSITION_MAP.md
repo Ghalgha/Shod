@@ -27,7 +27,7 @@
 6. Контракты команд control plane ↔ dataplane.
 7. Создание и жизненный цикл dataplane runtime.
 8. UDP, DTLS, legacy RTP, ingress и downlink.
-9. Авторизацию GETCONF/GETWORKERS/DISCONNECT.
+9. Обработку GETCONF, GETWORKERS и DISCONNECT: GETCONF проверяет credentials и допускает сессию по актуальной password epoch; GETWORKERS использует результат проверки credentials только для определения worker limit и не отклоняет запрос при ошибке проверки; DISCONNECT проверяет привязку requester к паролю и актуальной эпохе, но отдельно не проверяет деактивацию и срок действия клиентского пароля.
 10. Обслуживание сессий, паролей, traffic counters и памяти.
 20. Встроенные тесты.
 
