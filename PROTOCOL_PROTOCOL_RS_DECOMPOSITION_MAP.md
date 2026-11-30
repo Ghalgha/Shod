@@ -579,6 +579,8 @@ Metrics должны иметь отдельного владельца/моду
 
 Внешние вызовы refresh_credentials_report обнаружены в web_panel auth/clients/groups/settings. Проверенные handlers сначала завершают DB write scope и ожидание persistence, затем вызывают refresh. Прямого пути «держать DB write guard и затем ждать refresh_credentials» в этих callers не найдено. Сам refresh_credentials после получения DB snapshot не делает дополнительных async операций до публикации snapshot и enqueue команды.
 
+**Частичная публикация при отказе command queue:** refresh_credentials публикует новый CREDENTIALS_SNAPSHOT до вызова command(ReplaceCredentials). Если try_send не проходит (queue full/closed), функция возвращает Err, но статический snapshot уже обновлён, тогда как текущий ProtocolEngine продолжает использовать старый Arc<CredentialSet>. При внутреннем restart factory создаст engine уже с новым snapshot. То есть после ошибки текущий engine и future engine могут видеть разные credentials до успешного повторного refresh/restart. Это подтверждённое следствие порядка операций; не переставлять публикацию и enqueue при структурном переносе без отдельного решения.
+
 #### Два независимых epoch слоя и очистка
 
 **App-side authorization epoch:**
@@ -669,6 +671,20 @@ Session.password — неизменяемый String, задаваемый в Se
 - повторную отправку/восстановление потерянных lifecycle events.
 
 Для декомпозиции: сначала сохранить lifecycle behavior без изменений и добавить тесты на переходы/идентичность; затем отдельно согласовать исправление delivery/error semantics. Не менять размеры очередей, порядок команд, поведение reconnect или password mutability одновременно с переносом модулей.
+
+
+#### GETCONF: DB/public state и dataplane commands не являются одной атомарной операцией
+
+По фактическому handle_getconf (protocol.rs около 4644–5107):
+
+- Внутри per-password epoch lock и DB write scope epoch.admit может изменить App password epoch; set_public_epoch обновляет public Session generation/salt; worker_id/desired_stream_count также записываются в Session. В том же DB scope могут меняться IP и persistence revision.
+- Вызовы purge_stale_password_sessions и purge_replaced_worker_sessions ставят DropSession commands, игнорируя ошибки try_send, и удаляют соответствующие App.sessions entries независимо от того, дошла ли команда до engine.
+- После выхода из DB scope handle_getconf последовательно ставит UpdateEpoch, затем SetAuthoritativeEpoch; ошибки этих команд propagates через ?. Это две отдельные enqueue операции, не транзакция: первая может попасть в очередь, вторая — нет. Public epoch/DB changes к этому моменту уже выполнены.
+- При carrier activation public Session.tunnel_ip/has_tunnel обновляются до enqueue ActivateTunnel. Если ActivateTunnel не попал в queue, public state может говорить has_tunnel=true при отсутствии RouteTable registration в engine.
+- ControlWriter::write асинхронно обёртывает command(SendPlain), который только делает try_send; успешный return не означает, что response уже отправлен UDP.
+
+Это подтверждённая частичная последовательность side effects при bounded queue failure. Повторный GETCONF может повторить операции, но нельзя считать, что все промежуточные состояния автоматически откатываются. Characterization tests должны искусственно заполнить command queue перед каждым enqueue boundary и зафиксировать DB, App.sessions, HotSession, RouteTable и client response state. Не менять порядок/rollback semantics при переносе.
+
 
 ### 9.6. Аварийный перезапуск dataplane и восстановление
 
@@ -932,6 +948,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 15. StreamRepairRound orphan TTL применён только к active rounds; inactive entries удерживаются без срока и могут накапливаться по уникальным password/generation/salt. См. §9.12.
 16. stream_debug_active и StreamDebugMetrics не имеют найденного включающего/читающего потребителя в 23 Rust-файлах rust-server/src; debug_enabled остаётся false, snapshot/reset не вызываются. См. §9.13.
 17. ACTIVE_SESSIONS_GAUGE не пересоздаётся при internal engine restart, хотя Slab становится пустым; monitoring может показывать phantom sessions. HOT_SESSION_CAPACITY_GAUGE — high-water mark; control_loop IO delta baseline также переживает restart. См. §9.14.
+18. refresh_credentials публикует CREDENTIALS_SNAPSHOT до ReplaceCredentials enqueue; при queue failure текущий engine и будущий engine после restart могут видеть разные credential sets. GETCONF также выполняет DB/public mutations и несколько независимых command enqueues без rollback. См. §9.4 и §9.5.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
