@@ -250,6 +250,38 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 
 При переносе сохранять visibility для фактических consumers, channel capacity, порядок событий, try_send semantics, ошибки закрытой/заполненной очереди и acknowledgement compaction. Не заменять non-blocking отправку в dataplane на `.send().await`.
 
+#### Подтверждённая карта ProtocolCommand producer → engine consumer
+
+| Variant | Producer / вызывающий сценарий | Engine-side effect |
+|---|---|---|
+| SendPlain | broadcast_tunnel_configuration; ControlWriter::write | Находит HotSession по by_id и отправляет control payload через send_plain. |
+| BroadcastPlain | notify_panel_restart | Отправляет payload всем HotSession. |
+| ActivateTunnel | handle_getconf; ensure_control_tunnel | Регистрирует/заменяет RouteTable endpoint, обновляет HotSession и public tunnel/worker fields. |
+| InjectTun | process_ingress_before_tunnel_event | Проверяет source IPv4 against assigned tunnel IP, пишет пакет в TUN и учитывает uplink bytes. |
+| UpdateEpoch | handle_getconf | Обновляет cold password/generation/salt у конкретной HotSession и public generation/salt. |
+| SetAuthoritativeEpoch | handle_getconf | Удаляет HotSession, отставшие по password/generation/salt; обновляет engine EpochValue и snapshot. |
+| DisconnectPassword | handle_disconnect | Сначала отправляет requester OK, затем удаляет requester и все сессии того же password. |
+| ReplaceCredentials | refresh_credentials | Удаляет HotSession, чьи пароли отсутствуют в новом CredentialSet, затем заменяет Arc snapshot. |
+| DropSession | drop_all_sessions, drop_exact_session, purge_stale_password_sessions, purge_replaced_worker_sessions, prune_public_sessions | Удаляет одну HotSession через remove_slot_with_reason. |
+| DropPassword | drop_password_sessions | Удаляет все HotSession с точным password. |
+| UpdateDesiredStreams | handle_getworkers | Обновляет desired_stream_count у HotSession с тем же password и generation. |
+| CompactMemory | compact_memory | Перестраивает Slab и зависимые индексы/route slots, затем посылает oneshot acknowledgement. |
+
+Все варианты обрабатываются в одном ProtocolEngine::on_command. Producer-side вызовы используют общий command() → DataplaneHandle::try_send; это неблокирующая bounded queue операция. Ошибка queue full/closed возвращается вызывающему коду, но часть callers её игнорирует (см. §9.5). Важно различать producer wrapper, command queue и фактический on_command consumer: успешный try_send означает только enqueue, не исполнение.
+
+#### Подтверждённая карта ControlEvent producer → control_loop consumer
+
+| Variant | Producer | Consumer effect |
+|---|---|---|
+| SessionCreated | publish_created_session | control_loop вставляет Arc<Session> в App.sessions после prune/limit checks. |
+| Payload | publish_created_session; place_new_session | control_loop запускает отдельную task, которая позже повторно ищет public Session и вызывает control payload handler. |
+| SessionClosed | remove_slot_with_reason | control_loop удаляет App.sessions по session_id и отменяет Session token. |
+| IngressBeforeTunnel | handle_existing | control_loop запускает отдельную task для pre-tunnel ingress; handler затем ставит InjectTun command. |
+| StreamRepair | reconcile_streams | control_loop пишет WARN log с password tag, generation, missing workers and carrier counts. |
+| IoCounters | ProtocolEngine::on_io_counters | control_loop сравнивает счётчики ошибок/drops и пишет WARN log при росте. |
+
+ControlEvent отправляются через один bounded mpsc sender методом try_send. SessionCreated/Payload могут отправляться одной парой в указанном порядке; SessionClosed/SessionCreated/Payload при reconnect replacement — отдельная последовательность. Payload/Ingress обработка после dequeue асинхронна и не сериализована по session_id. Control loop не подтверждает dataplane, что event успешно применён к App.sessions. События не содержат engine generation; см. §9.6–9.9.
+
 ## 7. Диагностика и метрики: исправление ошибочной границы
 
 Предыдущая карта предлагала переносить строки 77–608 одним блоком как изолированную диагностику. Это неверно.
