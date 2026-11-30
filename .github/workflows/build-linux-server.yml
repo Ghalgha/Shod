@@ -41,12 +41,12 @@ jobs:
           if [ ! -x "$HOME/.cargo-tools/cargo-zigbuild/bin/cargo-zigbuild" ]; then
             cargo install cargo-zigbuild --version 0.24.1 --locked --root "$HOME/.cargo-tools/cargo-zigbuild"
           fi
-          cargo zigbuild --help >/dev/null
+          "$HOME/.cargo-tools/cargo-zigbuild/bin/cargo-zigbuild" --help >/dev/null
 
       - name: Verify build tools
         run: |
           rustc +1.97.1 --version
-          cargo zigbuild --help
+          "$HOME/.cargo-tools/cargo-zigbuild/bin/cargo-zigbuild" --help
           zig version
           command -v pwsh
 
