@@ -694,6 +694,63 @@ Session.password — неизменяемый String, задаваемый в Se
 
 Пока не менять supervisor, queue semantics, snapshots, ghost TTL или Session lifecycle. Сначала зафиксировать текущую семантику тестами, затем отдельно согласовать желаемую политику восстановления.
 
+### 9.7. CancellationToken, in-flight handlers и дополнительные пути удаления
+
+Проверено по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8, dataplane.rs SHA 4a058710c07a2f41ca1a6ee8a0fc415279a1efdb и всем 23 Rust-файлам rust-server/src на ветке migration/phase-1-foundation.
+
+#### Session.cancel_token сейчас не управляет задачами
+
+- Session::new создаёт CancellationToken и сохраняет его в публичной Session.
+- Все найденные обращения к этому полю — создание токена и вызовы cancel() при удалении/замене Session. В проверенных 23 файлах нет clone(), cancelled().await, is_cancelled() или иного чтения Session.cancel_token.
+- Токен не передаётся в process_control_payload_event, process_ingress_before_tunnel_event, process_control_payload, handle_getconf либо в создаваемые ими задачи.
+- Поэтому вызовы cancel() сейчас не отменяют фоновые/выполняющиеся session handlers. Поиск не доказывает, что поле не используется внешним потребителем за пределами rust-server/src; в самом серверном исходном дереве потребителя нет.
+- Не путать его с отдельным DataplaneHandle.cancel_token: тот действительно читается run_dataplane через is_cancelled()/cancelled() и завершает dataplane loop при штатном shutdown.
+
+#### Гонка удаления Session с уже запущенным handler
+
+control_loop обрабатывает Payload и IngressBeforeTunnel так:
+1. Получает permit из Semaphore(128).
+2. Запускает отдельную Tokio task.
+3. Task ищет App.sessions по session_id и клонирует Arc<Session>.
+4. Затем вызывает async обработчик.
+
+Если Session удаляется после шага 3, task сохраняет собственный Arc и продолжает обработку. Удаление записи из DashMap и cancel() токена не прерывают уже запущенный handler. В частности, такой handler может продолжить GETCONF/ensure_control_tunnel, менять public Session state и ставить dataplane commands после того, как запись удалена из App.sessions. Команды, адресованные уже удалённому/старому session_id, могут стать no-op в engine; глобальные команды и DB side effects требуют отдельной проверки по конкретному пути.
+
+Это не доказывает некорректность каждого такого interleaving: для некоторых операций handler может законно завершаться после disconnect. Но текущий CancellationToken не обеспечивает cancellation barrier и не защищает от post-removal side effects.
+
+#### SessionCreated/SessionClosed и dataplane restart
+
+- ControlEvent channel и control_loop создаются один раз в protocol::start, вне dataplane restart loop.
+- У событий нет engine-generation ID. После restart старый SessionCreated может быть обработан control_loop и снова добавить public Session, хотя соответствующий HotSession уже потерян.
+- Payload/Ingress события превращаются в задачи, которые позднее повторно ищут Session в App.sessions. Если старый SessionCreated успел зарегистрироваться, старый Payload может быть обработан даже после перезапуска engine.
+- SessionClosed удаляет public запись по session_id и отменяет token, но не может отменить уже запущенную задачу, которая ранее клонировала Arc<Session>.
+- Новый ProtocolEngine не отправляет событие «старое поколение engine завершено» и не инвалидирует события общей ControlEvent queue.
+
+#### Дополнительная ветка удаления при overflow
+
+В prune_public_sessions обычный stale path ставит DropSession в dataplane queue, затем удаляет App.sessions entry. Но overflow path отличается:
+- Если App.sessions превышает PUBLIC_SESSION_LIMIT, выбираются setup-сессии без tunnel, начиная с наиболее старых last_seen.
+- Эти записи удаляются из App.sessions и их cancel_token отменяется, но ProtocolCommand::DropSession не отправляется.
+- Если соответствующая HotSession ещё существует, она остаётся в engine без public registry до собственного idle cleanup (15 секунд без входящих пакетов для setup-сессии) либо до другой команды/перезапуска.
+- При согласованной работе лимиты dataplane/public registry (3072/3328) делают штатное достижение overflow маловероятным. Но старые SessionCreated events после restart и потерянные lifecycle events могут нарушать согласованность реестров; поэтому ветку нельзя считать эквивалентной обычному stale path.
+
+#### Штатное завершение процесса и внутренний restart
+
+- ProtocolRuntime::shutdown aborts control_task, затем вызывает DataplaneRuntime::shutdown.
+- DataplaneHandle::shutdown отменяет собственный dataplane CancellationToken, выставляет shutdown flag и пытается отправить Shutdown command. Dataplane loop завершает работу; supervisor выходит без внутреннего retry.
+- В main после protocol_runtime.shutdown вызывается drop_all_sessions. К этому моменту dataplane command receiver уже закрыт, поэтому отправленные DropSession могут не попасть в engine; ошибки здесь игнорируются. Это не оставляет работающий HotSession: engine уже остановлен и уничтожается. Затем App.sessions очищается, а Session.cancel_token вызывается без серверного потребителя.
+- При внутреннем restart ProtocolRuntime и control_loop не завершаются; поэтому этот cleanup path не выполняется.
+
+#### Выводы и тесты перед декомпозицией
+
+1. Session.cancel_token — неиспользуемый внутри rust-server/src сигнал. Не удалять его в рамках структурного перемещения: сначала проверить публичность/внешние потребители и отдельно решить, нужен ли реальный cancellation contract.
+2. Если токен должен отменять handlers, потребуется передавать его в session tasks и явно выбирать cancellation в async операциях. Простого cancel() при удалении недостаточно.
+3. Добавить тест на удаление Session после клонирования Arc, но до завершения GETCONF/Ingress handler; зафиксировать разрешённые side effects после удаления.
+4. Добавить тесты старого SessionCreated/Payload/SessionClosed, поступивших после смены engine generation; решить, должны ли события иметь generation ID и отбрасываться.
+5. Добавить тест overflow path: публичная setup-запись удалена, dataplane HotSession остаётся, затем удаляется idle maintenance.
+6. Отдельно проверить, нужен ли DropSession в overflow path и как обрабатывать ошибку command queue. Не менять поведение без согласования.
+7. Для декомпозиции оставить Session, ControlEvent/control_loop и dataplane supervisor раздельными этапами. Не совмещать перенос типов с изменением cancellation, queue delivery или restart-generation semantics.
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Старое утверждение об отсутствии логирования под DB lock было ошибочным.
