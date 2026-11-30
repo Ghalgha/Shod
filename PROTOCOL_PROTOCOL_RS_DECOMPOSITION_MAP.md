@@ -282,7 +282,7 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 | `session.rs` | public Session и связанные типы | main.rs App fields и web-panel callers |
 | `credentials.rs` | Credential/CredentialSet, build/refresh/access helpers | DB, derived_keys, snapshots, crypto derivation |
 | `epoch.rs` | PasswordEpochSlot/State, admission, snapshot helpers | GETCONF, janitors, engine factory, lock order |
-| `replay.rs` | ReplayState | wrap/duplicate/stale tests |
+| `protocol/replay.rs` | ReplayState | Внешних callers нет; принадлежит HotSession; перенос без wire изменений, нужны boundary/reference-model tests |
 | `rtp_crypto.rs` | AES/HMAC/RTP/SRTP wrapping helpers | byte-level fixtures and packet callers |
 | `stream_state.rs` | inventory/repair/debug state | HotSession/engine ownership and identity isolation |
 | `commands.rs` | ProtocolCommand/ControlEvent | both sides of bounded channel |
@@ -404,6 +404,105 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 
 Metrics должны иметь отдельного владельца/модуль, поскольку producer — engine, а reader — web panel. Syscall frame producer в проверенном Rust-дереве не обнаружен: поиск `SYSCALLS_BROADCAST` нашёл только объявление static и subscribe в `serve_syscalls_client`, но не нашёл ни одного `.send(...)`. Поэтому текущий код, по-видимому, не публикует SyscallsFrame вообще; это потенциальный функциональный дефект исходной реализации, а не недостающий элемент карты. Исправлять его нельзя в рамках декомпозиции и без отдельного разрешения.
 
+
+
+## 9.3. Анализ следующего кандидата: ReplayState и RTP/SRTP
+
+Проверен исходный `protocol.rs` на целевой ветке; blob SHA по-прежнему `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8`, 6 280 строк. Дополнительно выполнен поиск всех Rust-файлов `rust-server/src` на текущем commit `8d31b20e7fa4b4a104a488c91e431c6f838afa18`.
+
+### ReplayState: зависимости и владение
+
+Реализация находится в строках 938–1017. Внешних Rust callers за пределами `protocol.rs` не найдено. Все использования:
+- поле `HotSession.replay` (1067);
+- инициализация при создании `HotSession` (1128);
+- приём sequence number в `handle_existing` (2589);
+- предварительное принятие sequence number первого GETCONF при создании новой сессии после reconnect (2028–2043);
+- встроенные тесты replay window.
+
+Состояние принадлежит конкретной `HotSession`; отдельной глобальной синхронизации нет. Все операции происходят в dataplane execution context при обработке конкретной сессии. Оно не зависит от DB, App, Tokio, RouteTable, PacketOutput или crypto keys.
+
+| Поле/операция | Назначение | Риск |
+|---|---|---|
+| `initialized` | отличает пустое окно от первого принятого sequence | сброс/повторная инициализация изменит admission |
+| `highest` | максимальный sequence в принятом окне с учётом u16 wrap | неверное сравнение ломает rollover |
+| `bitmap` | ленивый 16 384-битный bitmap, 2 KiB после первой аллокации | индексирование и очистка должны совпадать |
+| `accept` | принимает новый пакет, отклоняет duplicate/stale | вызывается после успешной HMAC/decrypt и до обработки payload |
+
+Алгоритм:
+1. При первом пакете создаёт bitmap, фиксирует sequence и принимает его.
+2. Вычисляет forward distance через `u16::wrapping_sub`.
+3. Значение от 1 до 32 767 трактует как движение вперёд. При сдвиге не меньше окна очищает bitmap целиком; при меньшем сдвиге очищает только новые позиции.
+4. Иначе вычисляет backward distance. Пакеты старше 16 383 позиций и уже отмеченные sequence отклоняются.
+5. Индекс bitmap — `sequence % 16_384`; окно в 16 384 позиции меньше половины пространства u16, поэтому в активном окне индексы однозначны.
+
+Граница в 32 768 sequence является половиной пространства u16 и неоднозначна: текущая реализация считает такой пакет старым и отклоняет. Это ожидаемая консервативная политика при отсутствии дополнительного ROC/расширенного счётчика; менять её без отдельного wire/protocol решения нельзя.
+
+### Replay: тестовое покрытие и оставшиеся проверки
+
+Имеются тесты:
+- rollover через 65 535 → 0;
+- duplicate и stale rejection;
+- 100 000 последовательных пакетов через несколько rollover;
+- начальные sequence в верхней половине u16;
+- нагрузочный сценарий 10 независимых клиентов.
+
+Не обнаружены отдельные тесты на точные границы forward/backward 16 383/16 384, forward 32 767/32 768, повторное использование bitmap slot после полного rollover окна и случайные перестановки в пределах окна. Это пробел тестового покрытия, но не доказательство ошибки алгоритма. Перед переносом стоит добавить/выполнить независимую reference-model проверку этих границ; сами тесты добавлять только в рамках отдельного разрешения на изменение кода.
+
+### Оценка извлечения ReplayState
+
+**Кандидат с низкой связностью и подходящий для первого небольшого переноса после диагностики.** Его можно вынести в дочерний модуль `protocol/replay.rs` без изменения алгоритма и wire contract:
+- перенести структуру, константы и методы;
+- сделать тип и используемые родителем методы видимыми через `pub(super)`, не оставляя ненужный внешний `pub`;
+- перенести replay-specific tests в дочерний модуль либо оставить их в родительском тестовом модуле с минимально необходимой видимостью;
+- в `HotSession` оставить только поле типа `ReplayState` и вызовы `new/accept`;
+- не менять размер окна, sequence arithmetic, порядок вызова относительно аутентификации и reconnect seed.
+
+Это архитектурная оценка, а не разрешение на перенос. Исходный код не менялся.
+
+### OutState и RTP clocks: не смешивать с ReplayState
+
+`OutState` (888–936) владеет исходящими SSRC, initial sequence/timestamp, абсолютным временем отправки, счётчиком пакетов и transport sequence. Он хранится в `HotSession.output` и создаётся с `OsRng` и wall clock. `clocks_for_type` рассчитывает:
+- PT 111: аудиотакт 48 kHz, шаг 960 на 20 ms;
+- PT 96: видеотакт 90 kHz;
+- abs-send-time: 262 144 ticks/s, 24-bit wrap.
+
+`duration_ticks` и `rtp_clock_rate` используются OutState и тестами; их зависимость мала, но они составляют лишь несколько функций. Отдельный модуль ради этих двух функций пока не оправдан. Сам `OutState` тесно связан с HotSession и генерацией/отправкой пакетов, поэтому его не следует переносить вместе с ReplayState.
+
+Тест `rtp_clocks_follow_elapsed_media_time` проверяет базовые частоты и 20 ms audio step. Отдельных тестов для `OutState::clocks_for_type`, timestamp wrap и transport-sequence wrap в найденной группе нет. Это следует учесть в тестовом плане, но не менять тайминги или формат заголовка в рамках структурного переноса.
+
+### RTP/SRTP crypto helpers: связный, но не автономный блок
+
+Криптографические функции находятся преимущественно в строках 3545–3900:
+- `make_aes_key`, `make_hmac_key`, `aes_ctr`, `build_srtp_iv`;
+- `rtp_header_len`;
+- `unwrap_legacy_in_place`;
+- `wrap_legacy_into`;
+- `send_data_client`, `send_legacy_plain`.
+
+Внешних Rust callers этих функций за пределами `protocol.rs` не найдено. Но это не означает, что весь блок автономен:
+- `HotSession::legacy` создаёт AES/HMAC state из credential keys;
+- `handle_unknown_legacy` пробует DTLS-derived и обычные credential keys, вызывает unwrap, создаёт HotSession и передаёт decoded sequence как начальное replay состояние;
+- `handle_existing` вызывает unwrap, затем replay admission, затем control/uplink обработку;
+- `send_data_client` и `send_legacy_plain` используют `PacketOutput`, `PacketBuf`, `HotSession`, RNG и observability;
+- `wrap_legacy_into` изменяет output sequence/counters и записывает packet в переданный buffer;
+- key derivation `derive_wrap_key` находится в `config/model.rs`, а не в этом блоке;
+- DTLS handshake/negotiation находится в engine ingress path и поставляет cipher keys для этих helpers.
+
+#### Подтверждённый packet contract
+
+- AES-128 использует первые 16 байт 32-байтового derived key.
+- HMAC-SHA1 использует последние 16 байт и проверяет усечённый 10-байтовый tag.
+- IV строится из SSRC, sequence и timestamp в заданных позициях 16-байтового блока.
+- unwrap проверяет RTP version/header extension, допустимый payload type, длину, HMAC, затем расшифровывает payload и проверяет padding.
+- wrap формирует 24-байтовый RTP header/extensions, шифрует payload+padding и добавляет 10-байтовый tag.
+- Эти детали являются текущим wire behavior; нельзя заменять их предположениями о стандартном SRTP или «улучшать» формат при переносе.
+
+Проверенные тесты включают совместимость с `CLIENT_GETCONF_AUDIO_FIXTURE`, успешную авторизацию правильным password, отказ с неверным password и rejection каждой однобитовой мутации fixture. Это сильная базовая проверка аутентификации и wire fixture, но она не покрывает все RTP extension/padding/DTLS-derived key варианты.
+
+Особенность: аргумент `_expected_srtp` у `unwrap_legacy_in_place` сейчас не используется, а возвращаемое `DecodedPacket.is_srtp` всегда равно `true`. Все найденные успешные пути создания legacy session получают это значение из decoded packet. Это похоже на устаревший параметр/остаток прежней развилки, но без полной проверки истории и всех протокольных ожиданий не объявляется дефектом. Удалять параметр или менять поле при структурном переносе нельзя.
+
+**Рекомендация:** не извлекать весь RTP/SRTP block сейчас. Это более рискованный слой, тесно связанный с HotSession, DTLS admission, PacketOutput, packet buffer и wire fixtures. Сначала допустимо отдельно извлечь только ReplayState. Crypto helpers рассматривать позже как единый внутренний модуль с неизменёнными входами/выходами и обязательным сравнением byte-for-byte fixtures.
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Старое утверждение об отсутствии логирования под DB lock было ошибочным.
@@ -453,7 +552,7 @@ Metrics должны иметь отдельного владельца/моду
 1. Снять baseline, составить полный список symbols/callers/imports и feature gates по целевой ветке.
 2. Отдельно проанализировать metrics и диагностические producers; отделить `pad_tunconf` и метрики от listeners.
 3. Если найден узкий и реально независимый блок — перенести только его, не весь диапазон.
-4. Рассмотреть чистые replay/RTP helpers только после фиксации wire tests.
+4. Отдельно извлечь ReplayState как узкий внутренний модуль после boundary/reference-model проверки; OutState оставить при HotSession, RTP/SRTP helpers не извлекать до отдельного анализа crypto/packet boundary.
 5. Затем типы Session/Credentials/Epoch — только после карты всех полей App и всех consumers.
 6. Stream state — после формального интерфейса к engine-owned HotSession/RouteTable.
 7. Control plane (GETCONF/GETWORKERS/DISCONNECT) — после sequence diagrams и lock-order audit.
