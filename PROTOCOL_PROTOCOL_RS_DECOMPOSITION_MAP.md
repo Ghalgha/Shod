@@ -740,6 +740,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 - DataplaneHandle::shutdown отменяет собственный dataplane CancellationToken, выставляет shutdown flag и пытается отправить Shutdown command. Dataplane loop завершает работу; supervisor выходит без внутреннего retry.
 - В main после protocol_runtime.shutdown вызывается drop_all_sessions. Этот вызов идёт после попытки остановить dataplane, но завершение OS thread не гарантировано: DataplaneRuntime::shutdown ждёт join не более 1 секунды; если поток не завершился, пишет shutdown timed out, возвращает Ok(()) и оставляет JoinHandle без join. Поэтому нельзя утверждать, что engine во всех случаях уже уничтожен, а receiver закрыт. В обычном успешном завершении supervisor выходит, receiver уничтожается и DropSession-команды, отправленные позже, не доставляются; при shutdown timeout состояние требует отдельной проверки.
 - DataplaneHandle::shutdown сначала отменяет CancellationToken и выставляет shutdown flag, затем пытается поставить RuntimeCommand::Shutdown. Если очередь полна или закрыта, ошибка отправки намеренно превращается в Ok(()); завершение в норме инициируется cancellation/flag, а не гарантированной доставкой Shutdown command.
+- В run_dataplane tokio::select! имеет biased; и первым проверяет cancel_token.cancelled(), а цикл дополнительно ограничен !shutdown. Поскольку shutdown отменяет token до отправки Shutdown, при следующем select cancellation выигрывает у command_rx.recv(); уже поставленные ProtocolCommand могут остаться необработанными и быть потеряны при уничтожении receiver. Следовательно, нельзя считать, что очередь команд дренируется до shutdown.
 - В конце run_dataplane выполняется ограниченный flush: UDP отправляет не более SHUTDOWN_FLUSH_SYSCALLS = 16 pending entries за один вызов, TUN flush вызывается без такого лимита. Это не эквивалентно гарантированной отправке всей UDP-очереди. Необходимо проверить семантику pending UDP slots и возможную потерю оставшихся datagrams при закрытии TokioIo.
 - При внутреннем restart ProtocolRuntime и control_loop не завершаются; поэтому process shutdown cleanup path не выполняется.
 
@@ -762,6 +763,41 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 6. Отдельно проверить, нужен ли DropSession в overflow path и как обрабатывать ошибку command queue. Не менять поведение без согласования.
 7. Для декомпозиции оставить Session, ControlEvent/control_loop и dataplane supervisor раздельными этапами. Не совмещать перенос типов с изменением cancellation, queue delivery или restart-generation semantics.
 
+
+### 9.8. Field-level карта ProtocolEngine: первая итерация
+
+Проверено по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8, включая объявление ProtocolEngine (примерно строки 1767–1813), конструктор и все методы его impl/DataplaneLogic impl. Это карта владельца и основных операций, а не окончательная формальная матрица каждого чтения/записи.
+
+| Группа полей | Поля | Основные операции | Граница/риск |
+|---|---|---|---|
+| Hot-session registry | sessions, by_peer, by_id, routes, stale_slots | create/place/remove, UDP lookup, activate/update epoch, TUN route lookup, compaction, idle cleanup | Изменение любого индекса требует согласованного обновления Slab slot, endpoint, session ID и RouteTable slot. Compaction меняет slots и обновляет все индексы/route endpoints. |
+| Credentials and engine epochs | credentials, epochs, epoch_sweep_active | admission, ReplaceCredentials, SetAuthoritativeEpoch, UpdateEpoch, sweep, snapshot publication | credentials — immutable Arc snapshot; epochs — только engine activity cache last_seen_ms, не App PasswordEpochState. |
+| Stream reconciliation | stream_repairs, stream_inventory, stream_actions, stream_missing_scratch, stream_inventory_dirty, last_stream_reconcile_ms, last_stream_inventory_resync_ms | activate/remove/update desired count, periodic reconcile, repair/alive send, memory compaction | Identity ключуется password + generation + salt; inventory ссылается на Slab slots и HotSession. Перенос отдельно от HotSession/RouteTable потребует API/снимка, иначе возможны устаревшие slots. |
+| DTLS admission | dtls_handshakes, dtls_negotiated | DTLS handshake, negotiated SRTP keys, legacy admission fallback, 10-second TTL cleanup | EndpointKey maps ограничены через insert_bounded_endpoint и очищаются на maintenance tick. DTLS и legacy admission используют общие credentials/HotSession creation. |
+| Fragmentation/reassembly | reassembler, next_frag_packet_id | ingress fragment reassembly; downlink fragment emission | Reassembler — тип из shared/wire_protocol.rs, mutable engine-owned instance. Peer key строится из tunnel IP (или session ID); packet ID счётчик wrapping u16. Нужна проверка при переносе wire helpers и сохранение identity/TTL/slot limits. |
+| Scratch and random state | setup_scratch, rng | setup packet decrypt/parse; outbound RTP wrapping and stream-control packet generation | Scratch buffer повторно используется синхронно в dataplane callback; RNG общий для всех session output в engine. Не делать его глобальным или разделяемым без отдельного performance/concurrency решения. |
+| Time and maintenance | started, batch_now, monotonic_ms, wall_now, last_session_maintenance_ms, last_epoch_sweep_ms, last_memory_compact_ms | begin_batch, tick, TTL, RTP timestamps, route selection, counters and cleanup | В engine одновременно используются monotonic elapsed milliseconds и wall-clock seconds/ms; не взаимозаменять их при переносе. batch_now — один Instant на batch, используемый RouteTable/RTP/reassembly. |
+| Diagnostics and counters | stream_debug_active, debug_enabled, dpi_enabled, dpi_sample_counter, dpi_last_sample_ms, syscalls_enabled, last_io_counters, uplink_source_drops, last_uplink_source_log_ms, unauthenticated_setup_logged, last_unauthenticated_setup_log_ms, global_up, global_down | tick feature gates, packet sampling, counter publication, IO error event, rate-limited logs | Часть данных feature-gated; global counters принадлежат App через Arc<AtomicU64>; IO counters приходят из TokioIo и публикуются через static GLOBAL_IO_COUNTERS/ControlEvent. |
+| Setup admission budget | setup_budget | handle_unknown_legacy, DTLS admission; reset each tick | Ограничивает работу по неизвестным endpoint между ticks; начальное значение в constructor вдвое больше обычного tick budget. |
+| Memory gauges/compaction | memory_compact_pending | set on removal, periodic compaction, explicit CompactMemory | Compaction перестраивает Slab slots, endpoint indexes и RouteTable references; это не автономная операция HashMap shrink. |
+
+Подтверждённое поле без чтения: io_metrics_enabled объявлено и инициализируется, затем присваивается в on_tick в зависимости от diagnostics feature, но по полному поиску в protocol.rs нигде не читается. Это мёртвое/устаревшее состояние в текущем файле; не удалять в рамках декомпозиции без проверки внешнего cfg/макросного контекста и отдельного согласования.
+
+Неочевидные внешние зависимости ProtocolEngine:
+- RouteTable находится в rust-server/src/tun/tun_device.rs (SHA 35989a79f1dfe2476a897f5045f1a63535269c69). Engine владеет им и вызывает register/unregister/update_slot/select_packet. Внутренний ClientRoute содержит endpoint list, token buckets, cursor, per-flow state and eviction counter. Выбор потока зависит от packet flow key, sticky small-UDP window, burst window, bulk UDP policy, token refill и flow TTL. При Slab compaction RouteTable slot refs переписываются через update_slot.
+- PacketOutput объявлен в rust-server/src/transport/tokio_io.rs (SHA 02728b1ec6b6e902d8d3e0c68077facf4dd3a5ac); ProtocolEngine получает generic sink в DataplaneLogic callbacks, а реальная реализация — PacketSink. Контракт включает client headroom, prioritized/client UDP send, request flush и TUN write. Это abstraction boundary между packet logic и IO queue/pool; извлечение send helpers должно сохранить его, а не зависеть напрямую от внутренностей TokioIo.
+- Reassembler и fragment_packet находятся в shared/wire_protocol.rs (SHA 2ac9ed2474995531fe6b3ec6a3bd68e09a5916e8). Reassembler имеет 512 slots, максимум 8 probes и TTL 300 ms; входные fragments проверяются по длине/заголовку, дедуплицируются битовой маской и склеиваются в callback. Отдельный ShardedReassembler существует, но помечен allow(dead_code); ProtocolEngine использует обычный mutable Reassembler, не sharded wrapper.
+- Тесты этих границ живут в соседних файлах: RouteTable tests в tun_device.rs проверяют registration exactness, slot compaction, IPv4/IPv6 lookup, flow pinning/rotation and throughput scenarios; wire_protocol.rs tests проверяют fragmentation roundtrip, max size, duplicate fragments, timeout recovery, peer isolation and inconsistent lengths. Это не заменяет тест интеграции этих компонентов с ProtocolEngine.
+
+### 9.9. Shutdown queue ordering: дополнительный подтверждённый риск
+
+- ProtocolRuntime::shutdown abort-ит control_loop task и ждёт её максимум 500 ms, после чего вызывает dataplane shutdown.
+- DataplaneHandle::shutdown сначала вызывает cancel_token.cancel() и выставляет shutdown flag, и только потом пытается enqueue RuntimeCommand::Shutdown.
+- В run_dataplane цикл проверяет shutdown flag/token; внутри tokio::select! стоит biased; и cancellation branch расположен перед command_rx.recv(). После отмены token эта ветка становится готовой и выигрывает у очереди команд.
+- Следовательно, уже принятые ProtocolCommand не гарантированно будут обработаны перед выходом. Если Shutdown command не поставился из-за Full/Closed, это не меняет результат; если поставился, cancellation всё равно может завершить loop раньше обработки команды.
+- На выходе выполняется только ограниченный UDP/TUN pending IO flush; очередь логических ProtocolCommand не дренируется. Оставшиеся команды будут уничтожены вместе с receiver при завершении supervisor. При shutdown timeout поток может продолжить работу после возврата из shutdown, поскольку join не был завершён.
+- Это отдельная семантика штатного shutdown, не смешивать с internal restart. Нужны characterization tests для: заполненной command queue, нескольких уже принятых команд перед shutdown, успешной/неуспешной отправки Shutdown, задержанного callback/IO и join timeout. Не менять порядок отмены/дренирования без отдельного решения.
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
@@ -773,7 +809,10 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 7. `ProtocolRuntime::shutdown` abort-ит control task перед dataplane shutdown. Внутренние ControlEvents, созданные во время завершения, не гарантированно обработаются. Дополнительно engine не делает финальный publish_counters при panic/restart/shutdown; см. §9.7.
 7. Статические snapshots переживают runtime. Повторный запуск в том же процессе и factory recreation требуют отдельного теста/подтверждения.
 8. Diagnostics, metrics и TUNCONF helper нельзя переносить одним блоком.
-9. Для диагностического кандидата выполнен поиск внешних ссылок по Rust-дереву пакета; producer SYSCALLS_BROADCAST в проверенном Rust-дереве отсутствует. Это отдельный defect/decision, а не основание менять поведение при переносе.
+9. ProtocolEngine имеет отдельные группы полей: registry/routes, credentials/epochs, stream reconciliation, DTLS admission, fragmentation, scratch/RNG, time/maintenance, diagnostics/counters, setup budget и memory compaction. Первичная field-level карта добавлена в §9.8; остаются детальная проверка чтений/записей и cross-module call sites.
+10. io_metrics_enabled присваивается, но не читается в protocol.rs; считать dead state, не удалять без согласования.
+11. Shutdown отменяет token до enqueue Shutdown; biased select проверяет cancellation прежде command receiver. Очередь логических ProtocolCommand не дренируется гарантированно; см. §9.9.
+12. Для RouteTable, PacketOutput и Reassembler установлены реальные внешние границы и отдельные тестовые suites; см. §9.8.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
