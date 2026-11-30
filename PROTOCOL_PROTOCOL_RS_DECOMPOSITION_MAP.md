@@ -645,6 +645,7 @@ Epoch guard в GETCONF освобождается явно на строке 509
 - Несколько control-plane путей намеренно игнорируют ошибки command(): drop_password_sessions, drop_exact_session, purge_stale_password_sessions, purge_replaced_worker_sessions и prune_public_sessions. Они удаляют App.sessions даже если DropSession/DropPassword не попал в dataplane queue. В таком случае HotSession может остаться без public registry; engine idle maintenance удаляет setup-сессии после 15 секунд без входящих пакетов, а с tunnel registration — после 10 часов без входящих пакетов (входящий трафик обновляет last_inbound_ms). Это dataplane orphan TTL; он не совпадает с public ghost TTL (120 секунд для authenticated App.sessions и 30 секунд для setup), см. §9.6.
 - Обратная сторона: если control event queue заполнена, SessionCreated/SessionClosed/Payload могут теряться независимо друг от друга. Потеря Payload после успешного SessionCreated оставляет public setup-session без GETCONF; потеря SessionCreated при доставленном Payload даёт обработку GETCONF через Arc<Session>, не зарегистрированный в App.sessions; потеря SessionClosed оставляет ghost public entry до prune. Это конкретные последствия отдельных try_send, а не утверждение, что очередь регулярно переполняется.
 - PUBLIC_SESSION_LIMIT = MAX_ACTIVE_SESSIONS + 256 (3328 против 3072); нормальный лимит public registry выше dataplane session limit, поэтому штатное ограничение не должно отбрасывать сессии при согласованных реестрах.
+- Дополнительная ветка при несогласованных реестрах: control_loop для SessionCreated сначала вызывает prune_public_sessions, затем вставляет новую public Session только если App.sessions.len() < PUBLIC_SESSION_LIMIT. Если после prune лимит всё ещё достигнут (overflow cleanup удаляет только setup sessions без tunnel и может не найти достаточного числа кандидатов), событие SessionCreated просто не регистрирует public Session; ProtocolCommand::DropSession для только что созданной HotSession не отправляется. Такая HotSession остаётся dataplane orphan до собственного idle timeout/другой команды. Это отдельный от потерянного SessionCreated путь рассинхронизации.
 
 #### Обнаруженный identity invariant: password в Session и HotSession
 
@@ -799,7 +800,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 3. Добавить тест на удаление Session после клонирования Arc, но до завершения GETCONF/Ingress handler; зафиксировать разрешённые side effects после удаления.
 4. Добавить тесты старого SessionCreated/Payload/SessionClosed, поступивших после смены engine generation; решить, должны ли события иметь generation ID и отбрасываться.
 5. Добавить тест overflow path: публичная setup-запись удалена, dataplane HotSession остаётся, затем удаляется idle maintenance.
-6. Отдельно проверить, нужен ли DropSession в overflow path и как обрабатывать ошибку command queue. Не менять поведение без согласования.
+6. Отдельно проверить DropSession для overflow path и для SessionCreated, отвергнутого из-за PUBLIC_SESSION_LIMIT; определить обработку command queue errors. Не менять поведение без согласования.
 7. Для декомпозиции оставить Session, ControlEvent/control_loop и dataplane supervisor раздельными этапами. Не совмещать перенос типов с изменением cancellation, queue delivery или restart-generation semantics.
 
 
