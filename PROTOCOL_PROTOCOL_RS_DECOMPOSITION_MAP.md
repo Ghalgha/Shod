@@ -885,6 +885,19 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 Это подтверждённый риск неограниченного роста stream_repairs при последовательной смене password/generation/salt identities. Это не просто недостающий тест и не только риск декомпозиции: условие retain фактически исключает inactive entries из orphan TTL. Не исправлять в рамках структурного перемещения; отдельно согласовать желаемую политику удаления и добавить тест: создать identity без missing workers → удалить все её sessions → пройти reconcile после TTL → проверить текущее сохранение записи. При отдельном исправлении тест должен проверять конечное удаление неактивного orphan.
 
 
+
+### 9.13. StreamDebugMetrics: неактивный диагностический путь
+
+Повторный поиск выполнен по всем 23 Rust-файлам rust-server/src текущей ветки.
+
+- App.stream_debug_active создаётся в main.rs как Arc<AtomicBool>::new(false). В проверенных 23 Rust-файлах найдено только объявление поля, инициализация false, clone в protocol::start и load в ProtocolEngine::on_tick; ни одного store/swap/fetch_update, который включал бы флаг, не найдено.
+- Поэтому в пределах текущего rust-server исходного дерева debug_enabled остаётся false. При включённом feature diagnostics HotDebug может быть скомпилирован, но запись debug counters не активируется через штатный код App.
+- Session.stream_debug создаётся для каждой public Session. Его generation() и publish() вызываются из HotSession::legacy/HotSession::publish_counters только под cfg(feature = diagnostics), однако внешнего Rust reader для StreamDebugMetrics::snapshot() или вызова reset() по всему rust-server/src не найдено.
+- StreamDebugSnapshot и atomics up_bytes/down_bytes/up_packets/down_packets в текущем дереве не имеют найденного потребителя. Monitoring endpoint читает другие gauges/metrics, но не StreamDebugMetrics.
+
+Это указывает на неактивную/незавершённую функцию stream-debug в проверенном серверном коде, а не на доказанный дефект dataplane packet path. Не удалять её в рамках декомпозиции: сначала проверить предполагаемый продуктовый контракт и наличие внешнего потребителя вне rust-server/src. Для карты модулей не считать StreamDebugMetrics уже доказанным независимым диагностическим API.
+
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
@@ -903,6 +916,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 13. DTLS handshake implementation находится в shared/dtls.rs, а ProtocolEngine владеет только endpoint maps и orchestration; новый DtlsServerHandshake генерирует сертификат при создании каждого handshake. Интеграционное покрытие DTLS admission/expiry в ProtocolEngine не найдено; см. §9.10.
 14. control_loop ждёт semaphore permit внутри serial receive loop; при 128 активных jobs останавливает dequeue всех типов ControlEvent. Это создаёт head-of-line blocking → ControlEvent queue saturation → try_send losses; см. §9.11.
 15. StreamRepairRound orphan TTL применён только к active rounds; inactive entries удерживаются без срока и могут накапливаться по уникальным password/generation/salt. См. §9.12.
+16. stream_debug_active и StreamDebugMetrics не имеют найденного включающего/читающего потребителя в 23 Rust-файлах rust-server/src; debug_enabled остаётся false, snapshot/reset не вызываются. См. §9.13.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
