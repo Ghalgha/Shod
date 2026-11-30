@@ -855,6 +855,20 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 **Граница декомпозиции:** DTLS protocol implementation остаётся в shared/dtls.rs и используется несколькими consumers как общий протокол. Не переносить её внутрь protocol.rs. В ProtocolEngine оставить orchestration: endpoint lookup, bounded handshake/negotiated maps, timeout cleanup, PacketOutput flight delivery, credentials match and HotSession creation. Если потребуется вынести orchestration в отдельный модуль, передавать ему явно типы/функции shared::dtls, а не дублировать handshake/crypto implementation.
 
 
+
+### 9.11. Head-of-line blocking внутри control_loop
+
+Повторно проверен control_loop (protocol.rs около строк 4038–4155). Обнаружена важная связь между semaphore и bounded ControlEvent queue:
+
+- CONTROL_TASK_CAPACITY = 128. При обработке каждого Payload или IngressBeforeTunnel control_loop выполняет jobs.clone().acquire_owned().await прямо внутри serial receive loop, до перехода к следующему receiver.recv().
+- Когда все 128 permits заняты, control_loop перестаёт читать ControlEvent queue и ждёт освобождения permit. В этот момент не обрабатываются не только новые Payload/Ingress, но также SessionCreated, SessionClosed, StreamRepair и IoCounters.
+- ControlEvent queue имеет capacity 1024. Dataplane producers используют try_send и игнорируют ошибки. Поэтому медленные/зависшие control handlers могут вызвать head-of-line blocking, затем заполнение очереди и потерю любых видов ControlEvent, включая lifecycle events. Это связывает длительность DB/control handler с dataplane session lifecycle.
+- После получения permit обработка Payload/Ingress запускается отдельной task; сама task позже ищет App.sessions. Значит, serial loop гарантирует порядок dequeue только до момента запуска tasks, но не завершение handlers; при semaphore saturation даже dequeue всех типов событий останавливается.
+- ProtocolRuntime::shutdown abort-ит control task; если она в этот момент ждёт semaphore permit, receiver прекращает читать оставшуюся очередь. Это отдельная причина потери ожидающих событий при shutdown.
+
+Это подтверждённая структура backpressure, но не доказательство, что handlers регулярно держат permits достаточно долго для заполнения очереди. Нужны tests с 128 удерживаемыми permits, затем SessionCreated/SessionClosed/StreamRepair events, заполнением оставшихся 1024 queue slots и проверкой try_send error handling. Не менять semaphore capacity, запуск отдельных tasks или очередь в рамках структурного перемещения.
+
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
@@ -871,6 +885,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 11. Shutdown отменяет token до enqueue Shutdown; biased select проверяет cancellation прежде command receiver. Очередь логических ProtocolCommand не дренируется гарантированно; см. §9.9.
 12. Для RouteTable, PacketOutput и Reassembler установлены реальные внешние границы и отдельные тестовые suites; см. §9.8.
 13. DTLS handshake implementation находится в shared/dtls.rs, а ProtocolEngine владеет только endpoint maps и orchestration; новый DtlsServerHandshake генерирует сертификат при создании каждого handshake. Интеграционное покрытие DTLS admission/expiry в ProtocolEngine не найдено; см. §9.10.
+14. control_loop ждёт semaphore permit внутри serial receive loop; при 128 активных jobs останавливает dequeue всех типов ControlEvent. Это создаёт head-of-line blocking → ControlEvent queue saturation → try_send losses; см. §9.11.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
