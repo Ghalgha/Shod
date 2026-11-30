@@ -29,7 +29,7 @@
 8. UDP, DTLS, legacy RTP, ingress и downlink.
 9. Авторизацию GETCONF/GETWORKERS/DISCONNECT.
 10. Обслуживание сессий, паролей, traffic counters и памяти.
-11. Встроенные тесты.
+20. Встроенные тесты.
 
 Ключевой риск декомпозиции: типы и функции одного тематического блока могут иметь владельцев в другой плоскости исполнения. Разделять файл только по диапазонам или названиям функций нельзя.
 
@@ -419,7 +419,7 @@ ControlEvent отправляются через один bounded mpsc sender м
 | `DpiFrame` | `record_packet_dpi` конструирует значения | TCP serializer, main JSON parser, web-panel monitoring | owned strings; serde Serialize/Deserialize | Публичная структура является JSON contract; имена/типы полей и redaction менять нельзя |
 | `SYSCALLS_BROADCAST` | В полном просмотре Rust-дерева `rust-server/src` на проверенном commit publisher `SYSCALLS_BROADCAST.send(...)` не найден; sender объявлен как static, а в protocol.rs есть только subscribe | `serve_syscalls_client` подписывается | Tokio broadcast capacity 16 | До перемещения требуется найти фактического publisher во всём dataplane/transport коде; нельзя объявлять подсистему автономной |
 | `SYSCALLS_CLIENTS` | RAII `SyscallsClient::new` increment; `Drop` decrement | engine tick читает значение | AtomicU64 Acquire/AcqRel | Число подключённых diagnostic clients управляет включением syscall collection |
-| `CRYPTO_OPS_COUNTER` | `record_crypto_op` при diagnostics feature | monitoring/syscall frame path (проверить чтение в engine frame assembly) | AtomicU64 Relaxed | Счётчик feature-gated; нельзя смешивать с listener lifecycle |
+| `CRYPTO_OPS_COUNTER` | `record_crypto_op` при diagnostics feature | Reader в 23 Rust-файлах `rust-server/src` не найден | AtomicU64 Relaxed | Счётчик feature-gated, увеличивается, но не публикуется в найденный monitoring/syscall response |
 | `GLOBAL_IO_COUNTERS` | engine обновляет из `IoCounters` в dataplane callback | web-panel monitoring snapshot | std RwLock; engine write, monitoring read | Внешний consumer читает сам static; перенос требует сохранить публичный путь или изменить caller |
 | Session/stream gauges | engine updates | web-panel monitoring | AtomicU64 Relaxed | Это metrics API, не часть независимого diagnostics listener |
 
@@ -441,7 +441,7 @@ ControlEvent отправляются через один bounded mpsc sender м
 - DPI storage/query API, используемый TCP listener и web panel; прямой доступ web panel к `DPI_RING` нужно либо сохранить через стабильный публичный API, либо менять отдельно с caller;
 - diagnostic activity state (`DPI_BROADCAST` receiver count и `SYSCALLS_CLIENTS`) используемый engine для включения sampling/collection.
 
-Metrics должны иметь отдельного владельца/модуль, поскольку producer — engine, а reader — web panel. Syscall frame producer в проверенном Rust-дереве не обнаружен: поиск `SYSCALLS_BROADCAST` нашёл только объявление static и subscribe в `serve_syscalls_client`, но не нашёл ни одного `.send(...)`. Поэтому текущий код, по-видимому, не публикует SyscallsFrame вообще; это потенциальный функциональный дефект исходной реализации, а не недостающий элемент карты. Исправлять его нельзя в рамках декомпозиции и без отдельного разрешения.
+Metrics должны иметь отдельного владельца/модуль, поскольку producer — engine, а reader — web panel. Syscall frame producer в проверенном Rust-дереве не обнаружен: поиск `SYSCALLS_BROADCAST` нашёл только объявление static и subscribe в `serve_syscalls_client`, но не нашёл ни одного `.send(...)`. Поэтому текущий код, по-видимому, не публикует SyscallsFrame вообще. Дополнительно `CRYPTO_OPS_COUNTER` увеличивается, но reader для него в проверенных 23 Rust-файлах не найден. Это потенциальные функциональные пробелы исходной реализации, а не недостающие элементы карты; исправлять их нельзя в рамках декомпозиции и без отдельного разрешения.
 
 
 
@@ -943,7 +943,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 Это metrics/logging consistency issues, не packet routing defects. Не сбрасывать static gauges и не менять delta semantics вместе с декомпозицией. Добавить characterization tests: engine с N sessions → restart/new empty engine → проверить ACTIVE_SESSIONS_GAUGE; отдельно проверить capacity gauge как high-water mark; error counters до/после restart и первый IoCounters event; финальный IO flush, который меняет counters после последнего on_io_counters callback.
 
 
-## 10. Проверенные проблемы и открытые concurrency-вопросы
+## 11. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
 2. GETCONF и DISCONNECT используют порядок per-password epoch mutex → DB lock; preliminary GETCONF DB read завершается до захвата epoch mutex. В проверенных web_panel callers DB write scope освобождается до credential refresh/drop/epoch cleanup. Обратный DB → epoch захват не найден.
@@ -952,9 +952,9 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 5. `DataplaneRuntime::shutdown` ограничивает ожидание join одной секундой. При timeout он возвращает `Ok(())`, не подтверждая завершение OS thread; следовательно, последующий `drop_all_sessions` нельзя считать безусловно выполняющимся после уничтожения engine. В обычном успешном shutdown receiver закрывается после выхода supervisor, но timeout path требует отдельной проверки.
 6. `DataplaneHandle::shutdown` отменяет token/ставит shutdown flag и лишь затем пытается отправить Shutdown; Full/Closed при отправке не возвращаются как ошибка. В `run_dataplane` финальный UDP flush ограничен 16 batch iterations, каждая берёт до 32 datagrams (`MAX_DATAGRAMS`), но может завершиться раньше при WouldBlock/ENOBUFS/частичной отправке. TUN flush тоже может остановиться на WouldBlock/fatal error. Нельзя считать, что весь pending IO гарантированно отправлен.
 7. `ProtocolRuntime::shutdown` abort-ит control task перед dataplane shutdown. Внутренние ControlEvents, созданные во время завершения, не гарантированно обработаются. Дополнительно engine не делает финальный publish_counters при panic/restart/shutdown; см. §9.7.
-7. Статические snapshots переживают runtime. Повторный запуск в том же процессе и factory recreation требуют отдельного теста/подтверждения.
-8. Diagnostics, metrics и TUNCONF helper нельзя переносить одним блоком.
-9. ProtocolEngine имеет отдельные группы полей: registry/routes, credentials/epochs, stream reconciliation, DTLS admission, fragmentation, scratch/RNG, time/maintenance, diagnostics/counters, setup budget и memory compaction. Первичная field-level карта добавлена в §9.8; остаются детальная проверка чтений/записей и cross-module call sites.
+8. Статические snapshots переживают runtime. Повторный запуск в том же процессе и factory recreation требуют отдельного теста/подтверждения.
+9. Diagnostics, metrics и TUNCONF helper нельзя переносить одним блоком; SyscallsFrame publisher и CRYPTO_OPS_COUNTER reader в проверенном Rust scope отсутствуют, см. §9.2.
+10. ProtocolEngine имеет отдельные группы полей: registry/routes, credentials/epochs, stream reconciliation, DTLS admission, fragmentation, scratch/RNG, time/maintenance, diagnostics/counters, setup budget и memory compaction. Первичная field-level карта добавлена в §9.8; остаются детальная проверка чтений/записей и cross-module call sites.
 10. io_metrics_enabled присваивается, но не читается в protocol.rs; считать dead state, не удалять без согласования.
 11. Shutdown отменяет token до enqueue Shutdown; biased select проверяет cancellation прежде command receiver. Очередь логических ProtocolCommand не дренируется гарантированно; см. §9.9.
 12. Для RouteTable, PacketOutput и Reassembler установлены реальные внешние границы и отдельные тестовые suites; см. §9.8.
