@@ -378,7 +378,7 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 | `DPI_BROADCAST` | `record_dpi` вызывает `send(frame)` | DPI TCP clients; engine читает receiver_count | Tokio broadcast capacity 64 | Lagged frames пропускаются; send error игнорируется; наличие receivers включает DPI sampling |
 | DPI sampling state | `ProtocolEngine` обновляет `payload_counter` и `last_sample_ms` через `should_record_dpi` | только packet path | поля принадлежат конкретному engine/session path; не глобальны | feature `diagnostics`, control payloads и sampling cadence 200 ms/каждый 512-й обычный payload |
 | `DpiFrame` | `record_packet_dpi` конструирует значения | TCP serializer, main JSON parser, web-panel monitoring | owned strings; serde Serialize/Deserialize | Публичная структура является JSON contract; имена/типы полей и redaction менять нельзя |
-| `SYSCALLS_BROADCAST` | В просмотренном диапазоне protocol.rs publisher не найден; sender объявлен как static | `serve_syscalls_client` подписывается | Tokio broadcast capacity 16 | До перемещения требуется найти фактического publisher во всём dataplane/transport коде; нельзя объявлять подсистему автономной |
+| `SYSCALLS_BROADCAST` | В полном просмотре Rust-дерева `rust-server/src` на проверенном commit publisher `SYSCALLS_BROADCAST.send(...)` не найден; sender объявлен как static, а в protocol.rs есть только subscribe | `serve_syscalls_client` подписывается | Tokio broadcast capacity 16 | До перемещения требуется найти фактического publisher во всём dataplane/transport коде; нельзя объявлять подсистему автономной |
 | `SYSCALLS_CLIENTS` | RAII `SyscallsClient::new` increment; `Drop` decrement | engine tick читает значение | AtomicU64 Acquire/AcqRel | Число подключённых diagnostic clients управляет включением syscall collection |
 | `CRYPTO_OPS_COUNTER` | `record_crypto_op` при diagnostics feature | monitoring/syscall frame path (проверить чтение в engine frame assembly) | AtomicU64 Relaxed | Счётчик feature-gated; нельзя смешивать с listener lifecycle |
 | `GLOBAL_IO_COUNTERS` | engine обновляет из `IoCounters` в dataplane callback | web-panel monitoring snapshot | std RwLock; engine write, monitoring read | Внешний consumer читает сам static; перенос требует сохранить публичный путь или изменить caller |
@@ -402,7 +402,7 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 - DPI storage/query API, используемый TCP listener и web panel; прямой доступ web panel к `DPI_RING` нужно либо сохранить через стабильный публичный API, либо менять отдельно с caller;
 - diagnostic activity state (`DPI_BROADCAST` receiver count и `SYSCALLS_CLIENTS`) используемый engine для включения sampling/collection.
 
-Metrics должны иметь отдельного владельца/модуль, поскольку producer — engine, а reader — web panel. Syscall frame producer необходимо найти до переноса: в проверенном protocol.rs есть broadcast receiver/listener и client counter, но publisher в этом файле не обнаружен.
+Metrics должны иметь отдельного владельца/модуль, поскольку producer — engine, а reader — web panel. Syscall frame producer в проверенном Rust-дереве не обнаружен: поиск `SYSCALLS_BROADCAST` нашёл только объявление static и subscribe в `serve_syscalls_client`, но не нашёл ни одного `.send(...)`. Поэтому текущий код, по-видимому, не публикует SyscallsFrame вообще; это потенциальный функциональный дефект исходной реализации, а не недостающий элемент карты. Исправлять его нельзя в рамках декомпозиции и без отдельного разрешения.
 
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
@@ -474,6 +474,6 @@ Metrics должны иметь отдельного владельца/моду
 - исправлены границы Session/HotSession и тестового блока;
 - порядок декомпозиции пересмотрен.
 
-**Пробел закрыт для первого диагностического кандидата:** внешние Rust callers перечислены, прямые cross-module ссылки на DPI/metrics/syscall state перечислены, а таблица чтения/записи добавлена. При этом это не означает, что весь 6 280-строчный protocol.rs уже имеет полный field-by-field state graph. Для другого блока такой анализ требуется отдельно. Для diagnostics остаётся один конкретный открытый пункт: установить publisher `SYSCALLS_BROADCAST` и подтвердить все feature/build-script/generated-code consumers перед переносом. До этого syscall часть нельзя считать готовой к извлечению.
+**Пробел закрыт для первого диагностического кандидата:** внешние Rust callers перечислены, прямые cross-module ссылки на DPI/metrics/syscall state перечислены, а таблица чтения/записи добавлена. При этом это не означает, что весь 6 280-строчный protocol.rs уже имеет полный field-by-field state graph. Для другого блока такой анализ требуется отдельно. Для syscall части не осталось неопределённости карты: в проверенном Rust-дереве publisher отсутствует. Это выявленный пробел реализации, который следует оформить как отдельную задачу до или после декомпозиции, но не маскировать переносом модуля. Перенос syscall listener без изменения поведения сохранит отсутствие producer.
 
 В этом изменении допускается только документация. Исходный код, тесты, workflow и CI не изменять/не запускать без отдельного разрешения.
