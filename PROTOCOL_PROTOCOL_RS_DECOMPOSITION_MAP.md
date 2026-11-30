@@ -5,8 +5,14 @@
 > Проверенная ветка: `migration/phase-1-foundation`.
 > Проверенный `protocol.rs`: blob SHA `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8`, 6 280 строк.
 > Проверенный `main.rs`: blob SHA `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, 1 775 строк.
+> Проверенные внешние зависимости ядра:
+> - `dataplane/dataplane.rs`: `4a058710c07a2f41ca1a6ee8a0fc415279a1efdb`, 500 строк.
+> - `tun/tun_device.rs`: `35989a79f1dfe2476a897f5045f1a63535269c69`, 919 строк.
+> - `transport/tokio_io.rs`: `02728b1ec6b6e902d8d3e0c68077facf4dd3a5ac`, 1 691 строка.
+> - `shared/wire_protocol.rs`: `2ac9ed2474995531fe6b3ec6a3bd68e09a5916e8`, 438 строк.
+> - `shared/dtls.rs`: `407915f519923b70473d48a936c663b98109f222`, 2 790 строк.
 >
-> Все диапазоны ниже относятся к указанному SHA. После любого изменения файла номера строк и выводы необходимо перепроверять.
+> Все диапазоны ниже относятся к указанным SHA. После любого изменения исходного файла номера строк и выводы необходимо перепроверять.
 
 ## 1. Назначение и границы
 
@@ -830,6 +836,22 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 - На выходе выполняется только ограниченный UDP/TUN pending IO flush; очередь логических ProtocolCommand не дренируется. Оставшиеся команды будут уничтожены вместе с receiver при завершении supervisor. При shutdown timeout поток может продолжить работу после возврата из shutdown, поскольку join не был завершён.
 - Это отдельная семантика штатного shutdown, не смешивать с internal restart. Нужны characterization tests для: заполненной command queue, нескольких уже принятых команд перед shutdown, успешной/неуспешной отправки Shutdown, задержанного callback/IO и join timeout. Не менять порядок отмены/дренирования без отдельного решения.
 
+
+### 9.10. DTLS handshake и его связь с ProtocolEngine
+
+Проверено по shared/dtls.rs SHA 407915f519923b70473d48a936c663b98109f222 (2 790 строк) и protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8.
+
+- В main.rs shared/dtls.rs подключён как общий crate module; protocol.rs обращается к нему через crate::dtls. В этом файле реализованы и DTLS client, и DTLS server; ProtocolEngine использует именно DtlsServerHandshake.
+- DtlsServerHandshake хранит сертификат, server/client random, handshake state/sequence, transcript, handshake reassembler, ephemeral key, group, master secret, EMS flag, record keys/protectors, SRTP keys, входящие application data и последний flight. Это полноценное отдельное состояние handshake, не часть HotSession.
+- ProtocolEngine хранит dtls_handshakes: HashMap<EndpointKey, (DtlsServerHandshake, Vec<u8>, u64)> и dtls_negotiated: HashMap<EndpointKey, (DtlsSrtpKeys, Vec<u8>, u64)>. handle_dtls обновляет/создаёт handshake state, отправляет flight через PacketOutput и после Connected сохраняет negotiated SRTP keys. Maintenance очищает обе таблицы по TTL 10 секунд.
+- handle_unknown_legacy сначала пытается найти negotiated DTLS keys для EndpointKey (с fallback на peer + local_ip=None), проверяет входящий legacy packet и password, затем создаёт HotSession. В случае DTLS пути client_cipher_key используется для входящего decode, server_cipher_key передаётся как out_key для исходящего wrap. Таким образом, DTLS admission и legacy HotSession creation связаны одним endpoint и credentials snapshot.
+- Для нового handshake handle_dtls вызывает DtlsServerHandshake::new(); этот конструктор вызывает DtlsCertificate::generate() на каждый новый handshake. В текущем ProtocolEngine не найден общий cached certificate или factory injection. Это потенциально значимая стоимость/архитектурная зависимость, но не утверждение о runtime bottleneck; измерить отдельно, не менять при переносе.
+- DtlsServerHandshake::new() генерирует сертификат, random и начальное состояние; with_certificate существует как отдельная точка внедрения готового сертификата, но текущий protocol path её не использует.
+- shared/dtls.rs содержит собственные unit tests: RFC5764 client/server SRTP key exchange, application data roundtrip, fingerprint mismatch, forged server flight rejection, BoringSSL wire compatibility for ClientHello and use_srtp, deterministic ClientHello rebuild, RFC7983 multiplexing boundaries, truncated ClientHello rejection, extension mutation and ClientHello random extraction. Эти тесты покрывают crypto/handshake primitives, но не интеграцию ProtocolEngine endpoint maps, 10-second expiry, DTLS-to-legacy admission, HotSession creation или mixed DTLS/legacy endpoint fallback.
+
+**Граница декомпозиции:** DTLS protocol implementation остаётся в shared/dtls.rs и используется несколькими consumers как общий протокол. Не переносить её внутрь protocol.rs. В ProtocolEngine оставить orchestration: endpoint lookup, bounded handshake/negotiated maps, timeout cleanup, PacketOutput flight delivery, credentials match and HotSession creation. Если потребуется вынести orchestration в отдельный модуль, передавать ему явно типы/функции shared::dtls, а не дублировать handshake/crypto implementation.
+
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
@@ -845,6 +867,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 10. io_metrics_enabled присваивается, но не читается в protocol.rs; считать dead state, не удалять без согласования.
 11. Shutdown отменяет token до enqueue Shutdown; biased select проверяет cancellation прежде command receiver. Очередь логических ProtocolCommand не дренируется гарантированно; см. §9.9.
 12. Для RouteTable, PacketOutput и Reassembler установлены реальные внешние границы и отдельные тестовые suites; см. §9.8.
+13. DTLS handshake implementation находится в shared/dtls.rs, а ProtocolEngine владеет только endpoint maps и orchestration; новый DtlsServerHandshake генерирует сертификат при создании каждого handshake. Интеграционное покрытие DTLS admission/expiry в ProtocolEngine не найдено; см. §9.10.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
