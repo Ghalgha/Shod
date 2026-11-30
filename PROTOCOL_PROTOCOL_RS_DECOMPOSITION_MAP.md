@@ -869,6 +869,20 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 Это подтверждённая структура backpressure, но не доказательство, что handlers регулярно держат permits достаточно долго для заполнения очереди. Нужны tests с 128 удерживаемыми permits, затем SessionCreated/SessionClosed/StreamRepair events, заполнением оставшихся 1024 queue slots и проверкой try_send error handling. Не менять semaphore capacity, запуск отдельных tasks или очередь в рамках структурного перемещения.
 
 
+
+### 9.12. StreamRepairRound: подтверждённое удержание неактивных orphan entries
+
+Проверено по ProtocolEngine::reconcile_streams, StreamRepairRound::active и constants STREAM_ROUND_ORPHAN_TTL_MS.
+
+- На каждом reconcile для каждого StreamIdentity в inventory создаётся или берётся StreamRepairRound; round.last_seen_ms обновляется.
+- После удаления identity из stream_inventory reconcile выполняет retain с условием: inventory содержит identity ИЛИ round.active() == false ИЛИ возраст last_seen_ms меньше 60 секунд.
+- Следовательно, TTL 60 секунд применяется только к orphan rounds, которые остаются active. Неактивные orphan rounds сохраняются без ограничения времени, поскольку !round.active() == true.
+- StreamRepairRound создаётся даже для identity без пропущенных workers; у такого round active() изначально false. Поэтому завершённые/обычные identity после удаления всех соответствующих HotSession остаются в stream_repairs навсегда.
+- shrink_stream_bookkeeping уменьшает capacity только когда len значительно меньше capacity; он не удаляет entries и не исправляет удержание. Отдельных remove/clear операций для stream_repairs вне reconcile/retain не найдено.
+
+Это подтверждённый риск неограниченного роста stream_repairs при последовательной смене password/generation/salt identities. Это не просто недостающий тест и не только риск декомпозиции: условие retain фактически исключает inactive entries из orphan TTL. Не исправлять в рамках структурного перемещения; отдельно согласовать желаемую политику удаления и добавить тест: создать identity без missing workers → удалить все её sessions → пройти reconcile после TTL → проверить текущее сохранение записи. При отдельном исправлении тест должен проверять конечное удаление неактивного orphan.
+
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
@@ -886,6 +900,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 12. Для RouteTable, PacketOutput и Reassembler установлены реальные внешние границы и отдельные тестовые suites; см. §9.8.
 13. DTLS handshake implementation находится в shared/dtls.rs, а ProtocolEngine владеет только endpoint maps и orchestration; новый DtlsServerHandshake генерирует сертификат при создании каждого handshake. Интеграционное покрытие DTLS admission/expiry в ProtocolEngine не найдено; см. §9.10.
 14. control_loop ждёт semaphore permit внутри serial receive loop; при 128 активных jobs останавливает dequeue всех типов ControlEvent. Это создаёт head-of-line blocking → ControlEvent queue saturation → try_send losses; см. §9.11.
+15. StreamRepairRound orphan TTL применён только к active rounds; inactive entries удерживаются без срока и могут накапливаться по уникальным password/generation/salt. См. §9.12.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
@@ -928,7 +943,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 2. **ReplayState → protocol/replay.rs.** Самый узкий кандидат: нет внешних Rust callers вне protocol.rs, нет DB/App/Tokio/RouteTable/PacketOutput/crypto-key зависимостей. Сохранить алгоритм, visibility и вызовы HotSession без изменения.
 3. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить прежний путь через re-export; lock_password_epoch и другие App/DB helpers оставить в control plane. Не объединять этот перенос с engine EpochValue cache.
 4. **Diagnostics decomposition — только после решения по SYSCALLS_BROADCAST.** Не переносить диапазон 77–608 одним блоком. Отделить read-only listeners, producers, shared metrics и TUNCONF. Отсутствующий SyscallsFrame producer оформить отдельной задачей; перенос listener не должен маскировать отсутствие producer.
-5. **Stream state.** Сначала определить API между stream control state и engine-owned HotSession/RouteTable; переносить только после этого boundary.
+5. **Stream state.** Сначала определить API между stream control state и engine-owned HotSession/RouteTable; отдельно согласовать orphan retention в StreamRepairRound (§9.12); переносить только после этого boundary.
 6. **Control-plane handlers (GETCONF/GETWORKERS/DISCONNECT).** После сохранения sequence diagrams, lock-order map и characterization tests. Не менять auth, epoch update, DB transaction, queue delivery и route activation одновременно.
 7. **Session/CredentialSet lifecycle.** Поздний этап: Session — публичный межслойный контракт; Session.cancel_token пока не имеет потребителя; HotSession/HotSessionCold тесно связаны с ProtocolEngine; credentials builder зависит от App DB, derived key cache и snapshots. Сначала решить cancellation contract, engine-generation tagging и final counter flush, затем проектировать модульные API. Сохранять прежний public path через re-export, если тип перемещается.
 8. **Runtime/factory/snapshots и ControlEvent lifecycle.** После интеграционных restart tests. Не менять очереди, snapshot semantics, engine-generation semantics и restart policy в одном коммите.
