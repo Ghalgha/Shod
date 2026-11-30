@@ -211,7 +211,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git add -- \
+          git add -f -- \
             app/src/main/assets/shod-linux-amd64 \
             app/src/main/assets/shod-linux-arm64 \
             app/src/main/assets/shod-linux-armv7 \
