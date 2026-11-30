@@ -7,34 +7,164 @@
   "repositoryPackageVersion": "0.1.0",
   "artifactVersion": "0.1.0",
   "wireProtocolRevision": "Shod-WIRE-3",
-  "buildInputSha256": "94F01E770EAB8BAF8DA5C6E10578635EF9154D160A5B5F3643835F4C4494B979",
-  "cargoTomlSha256": "3E9936FAE6E7ECA46CFA0F1594363617EAA8D918545C93BE8A9DF38B2D20BBB4",
-  "cargoLockSha256": "EDF2296DB27C3C9B50B38A892165E16127E32E581C978E0BF4FAE33488686697",
+  "buildInputSha256": "B5AAC81BBAF4808AA9BB96CC7E81F94D64465472C3F6E71B98870BADFFA19D3C",
+  "buildInputs": [
+    {
+      "path": "app/build.gradle.kts",
+      "sha256": "CEC198817A8E15611A56D4F92479EC947EF9211618B1EE9D9D1A724F78A3BCA9"
+    },
+    {
+      "path": "rust-server/Cargo.lock",
+      "sha256": "140E2A859505143896EDD120CA06880638BE33F519EAAC49F06340BD2F7F4CAF"
+    },
+    {
+      "path": "rust-server/Cargo.toml",
+      "sha256": "C3EAB5C7F9025728B43097ACD55BA8AFF573AE69515B66DD7E7B3D3877D3105C"
+    },
+    {
+      "path": "rust-server/build_linux.bat",
+      "sha256": "D2AD54191A1DC50A74CF4929B6B848706ECEB07FE689C4DC97DE533804DA58BD"
+    },
+    {
+      "path": "rust-server/build_linux.sh",
+      "sha256": "690F3B875F08C448A9FD796AF70D13A849A1D7DAEA4FB7987BBC15CF551BE50F"
+    },
+    {
+      "path": "rust-server/build_linux_variants.ps1",
+      "sha256": "FA12093B7093195A6F01EC893FC049BAA87770093C5142F5B74E0739C6DB05E2"
+    },
+    {
+      "path": "rust-server/src/config/model.rs",
+      "sha256": "74A9C56D42E00ABD0953C8CE716246265F7109BD10383219276D77AD7708B28A"
+    },
+    {
+      "path": "rust-server/src/config/server_config.rs",
+      "sha256": "580A31759D65239BA95F2A842EAE2AB048EF674A0F0845E5C795C542E1F0C37C"
+    },
+    {
+      "path": "rust-server/src/dataplane/dataplane.rs",
+      "sha256": "82C6BE33E5BB08CD93C586CDCD77CE65CBBA029C0B731EBBE2F5B89E7EC6A929"
+    },
+    {
+      "path": "rust-server/src/diagnostics/path_probe.rs",
+      "sha256": "223062AB60A877557950C21EEF58B4CE930F7AF74C8B0973453E7AFF7FC06D50"
+    },
+    {
+      "path": "rust-server/src/main.rs",
+      "sha256": "FD3695E831D61A7D593121C75BDE095C8523F0EA600337393EA1503A71B3A078"
+    },
+    {
+      "path": "rust-server/src/network/net_setup.rs",
+      "sha256": "F514ECF7D0F9455B04BF2B17C25C5957F5B8378F9DD462FB980C168043C536CE"
+    },
+    {
+      "path": "rust-server/src/packet/packet.rs",
+      "sha256": "9722F8F187FF59BEC87495535F45C801D2DCB8159CCA2DADF01D28E58ED63BC3"
+    },
+    {
+      "path": "rust-server/src/protocol/protocol.rs",
+      "sha256": "8F3A34AE912474E42440ADC90332DBF9500670FA10FD52ADD10FF7B5859389CF"
+    },
+    {
+      "path": "rust-server/src/proxy/proxy_route.rs",
+      "sha256": "49D6F8129E587BF92EED575973A1273C730041B31886A9B33BEB7B4BDF3294BC"
+    },
+    {
+      "path": "rust-server/src/proxy/tproxy.rs",
+      "sha256": "29DD59C6B3CA7F1C09D9C8086BBA3797655022215200DA385147FF25A81ECE16"
+    },
+    {
+      "path": "rust-server/src/transport/tokio_io.rs",
+      "sha256": "82CF86A2600C049C8EB6E963600D0FCBE5AB941E0BC673A9E2E322CA292E88E4"
+    },
+    {
+      "path": "rust-server/src/tun/tun_device.rs",
+      "sha256": "8A1F0EDC5757F23DD29ECAFDBA102A8730FF62E155EFEBD51262FBF0A0C63582"
+    },
+    {
+      "path": "rust-server/src/web_panel.rs",
+      "sha256": "28F227F0825A47E2987DAFAC0598D594109D543FDDD5B05AC2D2D0352C0970A0"
+    },
+    {
+      "path": "rust-server/src/web_panel/auth.rs",
+      "sha256": "74D133CD9585B1F515A3682E861BB9CE6DB31DAD3C4E96602D54E3A154BEA2F9"
+    },
+    {
+      "path": "rust-server/src/web_panel/clients.rs",
+      "sha256": "939F6B0D2439C3788C02950C073F877D018A3B45F3028ADC53D72DB575F7E84B"
+    },
+    {
+      "path": "rust-server/src/web_panel/groups.rs",
+      "sha256": "DB99660F5E11CC7980FBEBBD680B1E58FF54A901246E822F4EEC9DBAFFF50BD7"
+    },
+    {
+      "path": "rust-server/src/web_panel/links.rs",
+      "sha256": "E1D558B97ACD844C8E16422118E92FACA2700350BF2044A57CD3279822F4B77F"
+    },
+    {
+      "path": "rust-server/src/web_panel/monitoring.rs",
+      "sha256": "4D93B889C6F20D48524DA89788CD2C669167DE576D97F50B100E6BA5A0E27D23"
+    },
+    {
+      "path": "rust-server/src/web_panel/proxy.rs",
+      "sha256": "7209787B0D68969B32F787A0AED58785B070657B829C17381D251FB2D2DEBA9C"
+    },
+    {
+      "path": "rust-server/src/web_panel/routing.rs",
+      "sha256": "C5F56B140A58AD1CE810748DC46786D4C50CD1C4671F002F1D683FBF9DB5B8C9"
+    },
+    {
+      "path": "rust-server/src/web_panel/security.rs",
+      "sha256": "B614E371B7E7F4D774C4C55EDD2A40E28353E443F8F42166CF5CAFCC50A99880"
+    },
+    {
+      "path": "rust-server/src/web_panel/settings.rs",
+      "sha256": "F01C32CB9F5F61EAF2556D3754FCD1E952456FF330B11BCE9997A82D84A99812"
+    },
+    {
+      "path": "rust-server/src/web_panel/subscriptions.rs",
+      "sha256": "E9FC1FF5444F7F6D0920099FB3D4F372CC2F1725E1202791C7C6DC88EC6F9220"
+    },
+    {
+      "path": "scripts/server_asset_provenance.ps1",
+      "sha256": "ADB220517CFF0993ABB520A933A5CEC2AD6958D2F8FBAB291460C5F816C5260A"
+    },
+    {
+      "path": "shared/dtls.rs",
+      "sha256": "F953E77AD9F9DAAB24B4E3B56A7303D814F0CA61E4965EF9324B5EA0470FAE68"
+    },
+    {
+      "path": "shared/wire_protocol.rs",
+      "sha256": "8BE7D21B99E297B51E9CD76D7580FF8F757A43FC11D6CC02F073EA2CED25634B"
+    }
+  ],
+  "cargoTomlSha256": "C3EAB5C7F9025728B43097ACD55BA8AFF573AE69515B66DD7E7B3D3877D3105C",
+  "cargoLockSha256": "140E2A859505143896EDD120CA06880638BE33F519EAAC49F06340BD2F7F4CAF",
   "artifacts": [
     {
       "assetName": "shod-linux-amd64",
       "target": "x86_64-unknown-linux-musl",
       "elfClass": 2,
       "elfMachine": 62,
-      "binarySize": 11448920,
-      "binarySha256": "D693305948209EF3631A96395728D35EFBCEAF6CDA1E8EB1BF2EAD9DCE652AAF"
+      "binarySize": 11050136,
+      "binarySha256": "CFA59DDF70B8C03BC9D830E4A460D4EDAB926799D97506166BF34306A399989A"
     },
     {
       "assetName": "shod-linux-arm64",
       "target": "aarch64-unknown-linux-musl",
       "elfClass": 2,
       "elfMachine": 183,
-      "binarySize": 9737976,
-      "binarySha256": "DA8DDAB2B2D830CB8411C55910B30AFFAB6696A47B4971CAE7400CB4D0F790E5"
+      "binarySize": 9349240,
+      "binarySha256": "3C8B4545DACB364B662CB1C9A4FAE3AE822F65E4E1EFD8949ACA5C2FEEB5E79E"
     },
     {
       "assetName": "shod-linux-armv7",
       "target": "armv7-unknown-linux-musleabihf",
       "elfClass": 1,
       "elfMachine": 40,
-      "binarySize": 9156968,
-      "binarySha256": "39F7F2AE71190F3A73E9732EDA34F0F00552FB374D9417D9E139DA7F64A0F3D7"
+      "binarySize": 8760860,
+      "binarySha256": "35E429F901F75BB02A47D2EB33DF5A349905574A581C3B2D009A0C226EA2F952"
     }
   ],
-  "generatedAtUtc": "2026-11-07T16:37:32.8990550Z"
+  "generatedAtUtc": "2026-11-30T16:48:58.6808362Z"
 }
