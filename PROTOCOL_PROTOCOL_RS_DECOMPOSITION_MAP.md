@@ -960,6 +960,21 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 Это подтверждённый accounting consequence для путей, где HotSession переживает App.sessions. Он усиливает важность проверки queue errors и overflow cleanup, но не должен исправляться структурным переносом. Нужны tests: создать HotSession → удалить App.sessions без успешного DropSession → отправить трафик/вызвать publish_counters → вызвать periodic/final flush → удалить HotSession → проверить, что текущий DB accounting теряет detached counters. Затем отдельным решением выбрать владельца traffic ledger, который сохраняет counters даже при orphan registry state.
 
 
+
+### 9.17. Payload handlers одного session_id выполняются параллельно
+
+Проверено по control_loop, process_control_payload_event, process_ingress_before_tunnel_event и process_control_payload.
+
+- ControlEvent receiver dequeues события последовательно, но каждый Payload/IngressBeforeTunnel получает отдельный semaphore permit и запускается через tokio::spawn. Per-session mutex, sequence number или serial task queue не обнаружены.
+- FIFO dequeue не гарантирует порядок старта/завершения handlers. Task может быть запланирована позже другой task; каждая отдельно ищет App.sessions и затем держит Arc<Session> до завершения.
+- GETCONF и DISCONNECT используют общий per-password epoch mutex, но GETWORKERS не использует его и обновляет desired_stream_count у public Session до enqueue UpdateDesiredStreams. Поэтому GETWORKERS может пересекаться с GETCONF и его desired_count updates; порядок command enqueue определяется фактическим interleaving задач, а не порядком исходных ControlEvent.
+- IngressBeforeTunnel вызывает ensure_control_tunnel параллельно с control payload handler. GETCONF также может выполнять ActivateTunnel; обе ветки могут пытаться активировать/обновить tunnel registration для одной Session. RouteTable/registration semantics должны рассматриваться вместе с этим interleaving.
+- DISCONNECT/GETCONF сериализуются по password epoch lock только после своих предварительных операций; GETCONF делает preliminary DB read до захвата lock. Task scheduling и DB-read completion могут влиять на порядок захвата mutex относительно порядка входных payloads.
+- Отсутствие Session.cancel_token consumer означает, что task, уже получившая Arc<Session>, не прерывается при SessionClosed/Disconnect. См. §9.7.
+
+Это подтверждённая параллельная структура, но конкретные race outcomes требуют воспроизводимых interleavings. Нужны tests с упорядоченной подачей GETCONF → GETWORKERS, GETWORKERS → GETCONF, GETCONF ↔ IngressBeforeTunnel, GETCONF ↔ DISCONNECT и SessionClosed во время handler. Не добавлять сериализацию и не менять протокол в рамках структурного перемещения; сначала зафиксировать разрешённые/запрещённые interleavings.
+
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
@@ -983,6 +998,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 19. refresh_credentials публикует CREDENTIALS_SNAPSHOT до ReplaceCredentials enqueue; при queue failure текущий engine и будущий engine после restart могут видеть разные credential sets. GETCONF также выполняет DB/public mutations и несколько независимых command enqueues без rollback. См. §9.4 и §9.5.
 20. GETWORKERS обновляет public desired_stream_count, но UpdateDesiredStreams не помечает stream_inventory_dirty; reconcile может использовать старое число до 60-секундного resync, а enqueue error игнорируется. См. §9.15.
 21. flush_traffic обходит только App.sessions; после удаления public entry финальные counters могут остаться в detached Arc<Session> даже при успешной доставке DropSession/DisconnectPassword и не попасть в DB. См. §9.16.
+22. control_loop dequeues FIFO, но Payload/Ingress handlers запускаются параллельно; GETWORKERS не использует per-password epoch lock и может пересекаться с GETCONF/Ingress/Disconnect. См. §9.17.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
@@ -1029,7 +1045,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Этот порядок — рекомендуемая последовательность структурных этапов, а не разрешение на изменение кода. Перед первым переносом всё ещё требуется снять baseline именно с целевой ветки и проверить точные feature/target settings.
 
-1. **Characterization tests до переноса lifecycle-кода.** Зафиксировать ReplayState boundaries; partial delivery и saturation обеих очередей; head-of-line blocking при 128 занятых control permits; SessionCreated rejection/overflow orphan; stale ControlEvents и engine restart; session ID/registration ID counters across restart; in-flight handler после удаления Session; shutdown command queue без drain, UDP/TUN flush и join timeout; финальную публикацию traffic counters и accounting после удаления App.sessions до DB flush; StreamRepairRound inactive orphan retention; GETWORKERS desired_count/inventory invalidation и command failure; ACTIVE_SESSIONS_GAUGE и IO counter baseline после restart; фактическое состояние StreamDebug. Эти тесты должны сначала описывать текущую семантику/дефекты; исправления поведения оформлять отдельно.
+1. **Characterization tests до переноса lifecycle-кода.** Зафиксировать ReplayState boundaries; partial delivery и saturation обеих очередей; head-of-line blocking при 128 занятых control permits; SessionCreated rejection/overflow orphan; stale ControlEvents и engine restart; session ID/registration ID counters across restart; in-flight handler после удаления Session; per-session handler interleavings GETCONF/GETWORKERS/Ingress/DISCONNECT; shutdown command queue без drain, UDP/TUN flush и join timeout; финальную публикацию traffic counters и accounting после удаления App.sessions до DB flush; StreamRepairRound inactive orphan retention; GETWORKERS desired_count/inventory invalidation и command failure; ACTIVE_SESSIONS_GAUGE и IO counter baseline после restart; фактическое состояние StreamDebug. Эти тесты должны сначала описывать текущую семантику/дефекты; исправления поведения оформлять отдельно.
 2. **ReplayState → protocol/replay.rs.** Самый узкий кандидат: нет внешних Rust callers вне protocol.rs, нет DB/App/Tokio/RouteTable/PacketOutput/crypto-key зависимостей. Сохранить алгоритм, visibility и вызовы HotSession без изменения.
 3. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить прежний путь через re-export; lock_password_epoch и другие App/DB helpers оставить в control plane. Не объединять этот перенос с engine EpochValue cache.
 4. **Diagnostics decomposition — только после решения по SYSCALLS_BROADCAST.** Не переносить диапазон 77–608 одним блоком. Отделить read-only listeners, producers, shared metrics и TUNCONF. Отсутствующий SyscallsFrame producer оформить отдельной задачей; перенос listener не должен маскировать отсутствие producer.
