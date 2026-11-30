@@ -975,6 +975,20 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 Это подтверждённая параллельная структура, но конкретные race outcomes требуют воспроизводимых interleavings. Нужны tests с упорядоченной подачей GETCONF → GETWORKERS, GETWORKERS → GETCONF, GETCONF ↔ IngressBeforeTunnel, GETCONF ↔ DISCONNECT и SessionClosed во время handler. Не добавлять сериализацию и не менять протокол в рамках структурного перемещения; сначала зафиксировать разрешённые/запрещённые interleavings.
 
 
+
+### 9.18. GETWORKERS target identity: authorization boundary требует решения
+
+Сверено с rust-client/src/protocol/protocol.rs:90 (клиент формирует GETWORKERS:{password}|{desired_count}) и server handle_getworkers.
+
+- Сервер выбирает target password из pass_part payload, если он задан; иначе использует session.password вызывающей Session.
+- Если pass_part задан, handle_getworkers не проверяет равенство target password и session.password, не проверяет target session_salt и не берёт per-password epoch lock для target identity.
+- getconf_credential_access проверяет, существует ли/активен ли target password, но результат Err не приводит к отказу: server_limit становится None, после чего handler продолжает нормализацию requested count, поиск App.sessions по target password + generation_id вызывающей Session и отправку UpdateDesiredStreams.
+- Следовательно, GETWORKERS действует на группу target password + caller generation_id, а не обязательно на identity исходной Session. Если target password отличается, при наличии активной цели handler может изменить её desired_stream_count при условии, что payload содержит этот password; при невалидном target password handler всё равно отвечает TUNWORKERS и может затронуть оставшиеся stale public entries с таким password/generation.
+- В SHOD_PROJECT_OVERVIEW перечислен сквозной контракт identity и привязки управляющего запроса к исходной сессии, но конкретное исключение/правило для GETWORKERS cross-password targeting не описано.
+
+Это не объявляется доказанным unauthorized access без решения о намеренной семантике GETWORKERS. Нужно явно выбрать: (a) GETWORKERS разрешён только для password/session identity отправителя — тогда требуется проверка password + generation + salt и отказ при mismatch; или (b) cross-password управление допустимо — тогда требуется документированный proof-of-possession/authorization для target identity и тесты. До решения не менять handler при декомпозиции.
+
+
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
@@ -999,6 +1013,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 20. GETWORKERS обновляет public desired_stream_count, но UpdateDesiredStreams не помечает stream_inventory_dirty; reconcile может использовать старое число до 60-секундного resync, а enqueue error игнорируется. См. §9.15.
 21. flush_traffic обходит только App.sessions; после удаления public entry финальные counters могут остаться в detached Arc<Session> даже при успешной доставке DropSession/DisconnectPassword и не попасть в DB. См. §9.16.
 22. control_loop dequeues FIFO, но Payload/Ingress handlers запускаются параллельно; GETWORKERS не использует per-password epoch lock и может пересекаться с GETCONF/Ingress/Disconnect. См. §9.17.
+23. GETWORKERS target password берётся из payload и не привязывается к password/salt исходной Session; invalid target access не приводит к отказу. Семантика cross-password управления не определена в overview; требуется security decision, см. §9.18.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
@@ -1045,7 +1060,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Этот порядок — рекомендуемая последовательность структурных этапов, а не разрешение на изменение кода. Перед первым переносом всё ещё требуется снять baseline именно с целевой ветки и проверить точные feature/target settings.
 
-1. **Characterization tests до переноса lifecycle-кода.** Зафиксировать ReplayState boundaries; partial delivery и saturation обеих очередей; head-of-line blocking при 128 занятых control permits; SessionCreated rejection/overflow orphan; stale ControlEvents и engine restart; session ID/registration ID counters across restart; in-flight handler после удаления Session; per-session handler interleavings GETCONF/GETWORKERS/Ingress/DISCONNECT; shutdown command queue без drain, UDP/TUN flush и join timeout; финальную публикацию traffic counters и accounting после удаления App.sessions до DB flush; StreamRepairRound inactive orphan retention; GETWORKERS desired_count/inventory invalidation и command failure; ACTIVE_SESSIONS_GAUGE и IO counter baseline после restart; фактическое состояние StreamDebug. Эти тесты должны сначала описывать текущую семантику/дефекты; исправления поведения оформлять отдельно.
+1. **Characterization tests до переноса lifecycle-кода.** Зафиксировать ReplayState boundaries; partial delivery и saturation обеих очередей; head-of-line blocking при 128 занятых control permits; SessionCreated rejection/overflow orphan; stale ControlEvents и engine restart; session ID/registration ID counters across restart; in-flight handler после удаления Session; per-session handler interleavings GETCONF/GETWORKERS/Ingress/DISCONNECT; GETWORKERS cross-password target authorization; shutdown command queue без drain, UDP/TUN flush и join timeout; финальную публикацию traffic counters и accounting после удаления App.sessions до DB flush; StreamRepairRound inactive orphan retention; GETWORKERS desired_count/inventory invalidation и command failure; ACTIVE_SESSIONS_GAUGE и IO counter baseline после restart; фактическое состояние StreamDebug. Эти тесты должны сначала описывать текущую семантику/дефекты; исправления поведения оформлять отдельно.
 2. **ReplayState → protocol/replay.rs.** Самый узкий кандидат: нет внешних Rust callers вне protocol.rs, нет DB/App/Tokio/RouteTable/PacketOutput/crypto-key зависимостей. Сохранить алгоритм, visibility и вызовы HotSession без изменения.
 3. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить прежний путь через re-export; lock_password_epoch и другие App/DB helpers оставить в control plane. Не объединять этот перенос с engine EpochValue cache.
 4. **Diagnostics decomposition — только после решения по SYSCALLS_BROADCAST.** Не переносить диапазон 77–608 одним блоком. Отделить read-only listeners, producers, shared metrics и TUNCONF. Отсутствующий SyscallsFrame producer оформить отдельной задачей; перенос listener не должен маскировать отсутствие producer.
