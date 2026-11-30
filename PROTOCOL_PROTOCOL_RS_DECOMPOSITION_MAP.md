@@ -943,7 +943,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 Это metrics/logging consistency issues, не packet routing defects. Не сбрасывать static gauges и не менять delta semantics вместе с декомпозицией. Добавить characterization tests: engine с N sessions → restart/new empty engine → проверить ACTIVE_SESSIONS_GAUGE; отдельно проверить capacity gauge как high-water mark; error counters до/после restart и первый IoCounters event; финальный IO flush, который меняет counters после последнего on_io_counters callback.
 
 
-## 11. Проверенные проблемы и открытые concurrency-вопросы
+## 10. Проверенные проблемы и открытые concurrency-вопросы
 
 1. DB write guard удерживается во время вызова `purge_stale_password_sessions`, который логирует. Проверка log_event показала, что он берёт отдельный App.logs mutex и не обращается к DB; обратный lock order не доказан.
 2. GETCONF и DISCONNECT используют порядок per-password epoch mutex → DB lock; preliminary GETCONF DB read завершается до захвата epoch mutex. В проверенных web_panel callers DB write scope освобождается до credential refresh/drop/epoch cleanup. Обратный DB → epoch захват не найден.
@@ -953,18 +953,18 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 6. `DataplaneHandle::shutdown` отменяет token/ставит shutdown flag и лишь затем пытается отправить Shutdown; Full/Closed при отправке не возвращаются как ошибка. В `run_dataplane` финальный UDP flush ограничен 16 batch iterations, каждая берёт до 32 datagrams (`MAX_DATAGRAMS`), но может завершиться раньше при WouldBlock/ENOBUFS/частичной отправке. TUN flush тоже может остановиться на WouldBlock/fatal error. Нельзя считать, что весь pending IO гарантированно отправлен.
 7. `ProtocolRuntime::shutdown` abort-ит control task перед dataplane shutdown. Внутренние ControlEvents, созданные во время завершения, не гарантированно обработаются. Дополнительно engine не делает финальный publish_counters при panic/restart/shutdown; см. §9.7.
 8. Статические snapshots переживают runtime. Повторный запуск в том же процессе и factory recreation требуют отдельного теста/подтверждения.
-9. Diagnostics, metrics и TUNCONF helper нельзя переносить одним блоком; SyscallsFrame publisher и CRYPTO_OPS_COUNTER reader в проверенном Rust scope отсутствуют, см. §9.2.
-10. ProtocolEngine имеет отдельные группы полей: registry/routes, credentials/epochs, stream reconciliation, DTLS admission, fragmentation, scratch/RNG, time/maintenance, diagnostics/counters, setup budget и memory compaction. Первичная field-level карта добавлена в §9.8; остаются детальная проверка чтений/записей и cross-module call sites.
-10. io_metrics_enabled присваивается, но не читается в protocol.rs; считать dead state, не удалять без согласования.
-11. Shutdown отменяет token до enqueue Shutdown; biased select проверяет cancellation прежде command receiver. Очередь логических ProtocolCommand не дренируется гарантированно; см. §9.9.
-12. Для RouteTable, PacketOutput и Reassembler установлены реальные внешние границы и отдельные тестовые suites; см. §9.8.
-13. DTLS handshake implementation находится в shared/dtls.rs, а ProtocolEngine владеет только endpoint maps и orchestration; новый DtlsServerHandshake генерирует сертификат при создании каждого handshake. Интеграционное покрытие DTLS admission/expiry в ProtocolEngine не найдено; см. §9.10.
-14. control_loop ждёт semaphore permit внутри serial receive loop; при 128 активных jobs останавливает dequeue всех типов ControlEvent. Это создаёт head-of-line blocking → ControlEvent queue saturation → try_send losses; см. §9.11.
-15. StreamRepairRound orphan TTL применён только к active rounds; inactive entries удерживаются без срока и могут накапливаться по уникальным password/generation/salt. См. §9.12.
-16. stream_debug_active и StreamDebugMetrics не имеют найденного включающего/читающего потребителя в 23 Rust-файлах rust-server/src; debug_enabled остаётся false, snapshot/reset не вызываются. См. §9.13.
-17. ACTIVE_SESSIONS_GAUGE не пересоздаётся при internal engine restart, хотя Slab становится пустым; monitoring может показывать phantom sessions. HOT_SESSION_CAPACITY_GAUGE — high-water mark; control_loop IO delta baseline также переживает restart. См. §9.14.
-18. refresh_credentials публикует CREDENTIALS_SNAPSHOT до ReplaceCredentials enqueue; при queue failure текущий engine и будущий engine после restart могут видеть разные credential sets. GETCONF также выполняет DB/public mutations и несколько независимых command enqueues без rollback. См. §9.4 и §9.5.
-19. GETWORKERS обновляет public desired_stream_count, но UpdateDesiredStreams не помечает stream_inventory_dirty; reconcile может использовать старое число до 60-секундного resync, а enqueue error игнорируется. См. §9.15.
+9. Diagnostics, metrics и TUNCONF helper нельзя переносить одним блоком. В проверенном Rust scope отсутствует SyscallsFrame publisher для `SYSCALLS_BROADCAST`, а reader для `CRYPTO_OPS_COUNTER` не найден; см. §9.2.
+10. `ProtocolEngine` имеет отдельные группы полей: registry/routes, credentials/epochs, stream reconciliation, DTLS admission, fragmentation, scratch/RNG, time/maintenance, diagnostics/counters, setup budget и memory compaction. Первичная field-level карта добавлена в §9.8; остаются детальная проверка чтений/записей и cross-module call sites.
+11. `io_metrics_enabled` присваивается, но не читается в protocol.rs; считать dead state, не удалять без согласования.
+12. Shutdown отменяет token до enqueue Shutdown; biased select проверяет cancellation прежде command receiver. Очередь логических ProtocolCommand не дренируется гарантированно; см. §9.9.
+13. Для RouteTable, PacketOutput и Reassembler установлены реальные внешние границы и отдельные тестовые suites; см. §9.8.
+14. DTLS handshake implementation находится в shared/dtls.rs, а ProtocolEngine владеет только endpoint maps и orchestration; новый DtlsServerHandshake генерирует сертификат при создании каждого handshake. Интеграционное покрытие DTLS admission/expiry в ProtocolEngine не найдено; см. §9.10.
+15. control_loop ждёт semaphore permit внутри serial receive loop; при 128 активных jobs останавливает dequeue всех типов ControlEvent. Это создаёт head-of-line blocking → ControlEvent queue saturation → try_send losses; см. §9.11.
+16. StreamRepairRound orphan TTL применён только к active rounds; inactive entries удерживаются без срока и могут накапливаться по уникальным password/generation/salt. См. §9.12.
+17. stream_debug_active и StreamDebugMetrics не имеют найденного включающего/читающего потребителя в 23 Rust-файлах rust-server/src; debug_enabled остаётся false, snapshot/reset не вызываются. См. §9.13.
+18. ACTIVE_SESSIONS_GAUGE не пересоздаётся при internal engine restart, хотя Slab становится пустым; monitoring может показывать phantom sessions. HOT_SESSION_CAPACITY_GAUGE — high-water mark; control_loop IO delta baseline также переживает restart. См. §9.14.
+19. refresh_credentials публикует CREDENTIALS_SNAPSHOT до ReplaceCredentials enqueue; при queue failure текущий engine и будущий engine после restart могут видеть разные credential sets. GETCONF также выполняет DB/public mutations и несколько независимых command enqueues без rollback. См. §9.4 и §9.5.
+20. GETWORKERS обновляет public desired_stream_count, но UpdateDesiredStreams не помечает stream_inventory_dirty; reconcile может использовать старое число до 60-секундного resync, а enqueue error игнорируется. См. §9.15.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
