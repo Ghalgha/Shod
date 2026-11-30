@@ -90,7 +90,122 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $client "libclient.provenance.json") -Destination "app/src/main/libclient.provenance.json" -Force
 
           ./scripts/server_asset_provenance.ps1 -Mode Verify
-          ./scripts/native_client_provenance.ps1 -Mode Verify -Producer rust-client/build_android_wsl.sh
+          # The published CI artifact intentionally contains final .so files, not Cargo intermediates.
+          # Recheck source-input provenance and every final ELF/hash entry here; the source CI run already
+          # verified equality with the Cargo outputs before publishing this artifact.
+          $manifestPath = "app/src/main/libclient.provenance.json"
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          if ($manifest.schema -ne "shod.native-client-provenance.v4" -or
+              $manifest.marker -ne "Shod_RUST_NATIVE_PRODUCTION_V1" -or
+              $manifest.producer -ne "rust-client/build_android_wsl.sh" -or
+              $manifest.runtime -ne "rust" -or
+              $manifest.buildSystem -ne "cargo-ndk" -or
+              $manifest.profile -ne "release" -or
+              $manifest.transport -ne "rust-turn-sans-io-rfc8656-channeldata" -or
+              $manifest.transportMarker -ne "Shod_RUST_TURN_SANS_IO_V1" -or
+              [int]$manifest.nativeCoreAbi -ne 1 -or
+              $manifest.package -ne "shod-client" -or
+              $manifest.repositoryPackageVersion -ne "0.1.0" -or
+              $manifest.artifactVersion -ne "0.1.0") {
+            throw "Android native provenance identity/version mismatch"
+          }
+
+          function Get-Sha256([string]$Path) {
+            return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToUpperInvariant()
+          }
+          if ($manifest.cargoTomlSha256 -ne (Get-Sha256 "rust-client/Cargo.toml") -or
+              $manifest.cargoLockSha256 -ne (Get-Sha256 "rust-client/Cargo.lock")) {
+            throw "Rust client Cargo manifests differ from provenance"
+          }
+
+          $root = [IO.Path]::GetFullPath(".")
+          $rootPrefix = $root.TrimEnd([char[]]@('\', '/')) + [IO.Path]::DirectorySeparatorChar
+          $entries = @(
+            (Join-Path $root "rust-client/build_so.bat"),
+            (Join-Path $root "rust-client/build_android_abis.ps1"),
+            (Join-Path $root "rust-client/build_android_wsl.sh"),
+            (Join-Path $root "rust-client/Cargo.toml"),
+            (Join-Path $root "rust-client/Cargo.lock"),
+            (Join-Path $root "rust-client"),
+            (Join-Path $root "rust-client/src"),
+            (Join-Path $root "rust-client/vendor/primp"),
+            (Join-Path $root "rust-client/vendor/netstack-smoltcp"),
+            (Join-Path $root "scripts/find_android_sdk_ndk.bat"),
+            (Join-Path $root "scripts/native_client_provenance.ps1"),
+            (Join-Path $root "shared/wire_protocol.rs")
+          )
+          $files = @()
+          foreach ($entry in $entries) {
+            if (Test-Path -LiteralPath $entry -PathType Leaf) {
+              $files += [IO.Path]::GetFullPath($entry)
+            }
+            elseif (Test-Path -LiteralPath $entry -PathType Container) {
+              if ($entry -eq (Join-Path $root "rust-client")) {
+                $files += Get-ChildItem -LiteralPath $entry -File -Filter *.rs | ForEach-Object { $_.FullName }
+              }
+              else {
+                $files += Get-ChildItem -LiteralPath $entry -Recurse -File | ForEach-Object { $_.FullName }
+              }
+            }
+            else {
+              throw "Native build input missing: $entry"
+            }
+          }
+          $sorted = [string[]]@($files | Select-Object -Unique)
+          [Array]::Sort($sorted, [StringComparer]::Ordinal)
+          $builder = New-Object Text.StringBuilder
+          foreach ($file in $sorted) {
+            $full = [IO.Path]::GetFullPath($file)
+            if (-not $full.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Native build input escaped repository root: $full"
+            }
+            $relative = $full.Substring($rootPrefix.Length).Replace("\", "/")
+            [void]$builder.Append($relative)
+            [void]$builder.Append(":")
+            [void]$builder.Append((Get-Sha256 $full))
+            [void]$builder.Append("`n")
+          }
+          $inputHash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($builder.ToString()))
+          $inputHashHex = [Convert]::ToHexString($inputHash)
+          if ($manifest.buildInputSha256 -ne $inputHashHex) {
+            throw "Rust client source/build inputs differ from provenance"
+          }
+
+          $specs = @(
+            @{ Abi="arm64-v8a"; Target="aarch64-linux-android"; Path="app/src/main/jniLibs/arm64-v8a/libclient.so"; Class=2; Machine=183 },
+            @{ Abi="armeabi-v7a"; Target="armv7-linux-androideabi"; Path="app/src/main/jniLibs/armeabi-v7a/libclient.so"; Class=1; Machine=40 },
+            @{ Abi="x86_64"; Target="x86_64-linux-android"; Path="app/src/main/jniLibs/x86_64/libclient.so"; Class=2; Machine=62 }
+          )
+          $artifactEntries = @($manifest.artifacts)
+          if ($artifactEntries.Count -ne 3) { throw "Expected exactly three Android native artifacts" }
+          foreach ($spec in $specs) {
+            $matches = @($artifactEntries | Where-Object { $_.abi -eq $spec.Abi })
+            if ($matches.Count -ne 1) { throw "Missing or duplicate provenance entry for $($spec.Abi)" }
+            $entry = $matches[0]
+            if ($entry.target -ne $spec.Target -or $entry.path -ne $spec.Path) {
+              throw "Artifact identity mismatch for $($spec.Abi)"
+            }
+            $path = $spec.Path
+            $item = Get-Item -LiteralPath $path
+            if ([long]$entry.size -ne [long]$item.Length -or $entry.sha256 -ne (Get-Sha256 $path)) {
+              throw "Artifact size/SHA-256 mismatch for $($spec.Abi)"
+            }
+            [byte[]]$bytes = [IO.File]::ReadAllBytes($path)
+            if ($bytes.Length -lt 20 -or $bytes[0] -ne 0x7f -or $bytes[1] -ne 0x45 -or $bytes[2] -ne 0x4c -or $bytes[3] -ne 0x46 -or
+                $bytes[4] -ne $spec.Class -or $bytes[5] -ne 1) {
+              throw "Invalid ELF header for $($spec.Abi)"
+            }
+            $elfType = [int]$bytes[16] -bor ([int]$bytes[17] -shl 8)
+            $machine = [int]$bytes[18] -bor ([int]$bytes[19] -shl 8)
+            if ($elfType -ne 3 -or $machine -ne $spec.Machine) {
+              throw "ELF type/machine mismatch for $($spec.Abi)"
+            }
+            $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+            if ($ascii.Contains("Go buildinf:") -or -not $ascii.Contains("Shod_RUST_TURN_SANS_IO_V1")) {
+              throw "Unexpected runtime/transport marker in $($spec.Abi)"
+            }
+          }
+          Write-Output "Android native provenance verified: source inputs and all three ELF artifacts match."
 
       - name: Commit only the six binaries and two provenance manifests
         shell: bash
