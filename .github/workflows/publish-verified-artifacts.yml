@@ -1,0 +1,120 @@
+name: Publish verified CI artifacts
+
+on:
+  push:
+    branches:
+      - ops/publish-verified-artifacts-20261130
+    paths:
+      - .github/workflows/publish-verified-artifacts.yml
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target branch at expected base
+        uses: actions/checkout@v7
+        with:
+          ref: migration/phase-1-foundation
+          fetch-depth: 0
+
+      - name: Verify target branch has not moved
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "0a623b50fff4b2fed38dc5d241642d9e76104075"
+
+      - name: Download verified Linux server artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: shod-linux-server-assets
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: 46464360178
+          path: ${{ runner.temp }}/server
+
+      - name: Download verified Android native libraries
+        uses: actions/download-artifact@v8
+        with:
+          name: shod-android-native-libs
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: 46464234953
+          path: ${{ runner.temp }}/client
+
+      - name: Install PowerShell
+        uses: PowerShell/PowerShell@v1
+        with:
+          powershell-version: '7.4'
+
+      - name: Install verified artifacts and verify provenance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $server = "${{ runner.temp }}/server"
+          $client = "${{ runner.temp }}/client"
+          $assetDir = "app/src/main/assets"
+          $jniDir = "app/src/main/jniLibs"
+
+          $serverFiles = @(
+            "shod-linux-amd64",
+            "shod-linux-arm64",
+            "shod-linux-armv7",
+            "shod.server-provenance.json"
+          )
+          foreach ($name in $serverFiles) {
+            $source = Join-Path $server $name
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+              throw "Missing server artifact file: $source"
+            }
+          }
+
+          $clientFiles = @(
+            "jniLibs/arm64-v8a/libclient.so",
+            "jniLibs/armeabi-v7a/libclient.so",
+            "jniLibs/x86_64/libclient.so",
+            "libclient.provenance.json"
+          )
+          foreach ($relative in $clientFiles) {
+            $source = Join-Path $client $relative
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+              throw "Missing Android client artifact file: $source"
+            }
+          }
+
+          foreach ($name in @("shod-linux-amd64", "shod-linux-arm64", "shod-linux-armv7", "shod.server-provenance.json")) {
+            Copy-Item -LiteralPath (Join-Path $server $name) -Destination (Join-Path $assetDir $name) -Force
+          }
+          foreach ($relative in @("arm64-v8a/libclient.so", "armeabi-v7a/libclient.so", "x86_64/libclient.so")) {
+            $destination = Join-Path $jniDir $relative
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+            Copy-Item -LiteralPath (Join-Path $client "jniLibs/$relative") -Destination $destination -Force
+          }
+          Copy-Item -LiteralPath (Join-Path $client "libclient.provenance.json") -Destination "app/src/main/libclient.provenance.json" -Force
+
+          ./scripts/server_asset_provenance.ps1 -Mode Verify
+          ./scripts/native_client_provenance.ps1 -Mode Verify -Producer rust-client/build_android_wsl.sh
+
+      - name: Commit only the six binaries and two provenance manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -- \
+            app/src/main/assets/shod-linux-amd64 \
+            app/src/main/assets/shod-linux-arm64 \
+            app/src/main/assets/shod-linux-armv7 \
+            app/src/main/assets/shod.server-provenance.json \
+            app/src/main/jniLibs/arm64-v8a/libclient.so \
+            app/src/main/jniLibs/armeabi-v7a/libclient.so \
+            app/src/main/jniLibs/x86_64/libclient.so \
+            app/src/main/libclient.provenance.json
+          git diff --cached --check
+          expected=8
+          actual="$(git diff --cached --name-only | wc -l)"
+          test "$actual" -eq "$expected"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Publish verified 0.1.0 build artifacts"
+          git push origin HEAD:refs/heads/migration/phase-1-foundation
