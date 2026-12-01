@@ -95,10 +95,13 @@ main.rs / App
 
 ### 3.1. Два представления сессии
 
-- `Session` (строка 753) — публичное представление в `App.sessions`, используемое control plane и другими подсистемами. Содержит identity, worker/stream параметры, tunnel IP, activity/traffic counters, флаги и cancellation token.
-- `HotSessionCold` (строка 1049) и `HotSession` (строка 1058) — dataplane-представление с crypto/output/replay state, route registration, counters и ссылкой на публичный `Arc<Session>`.
+- `Session` — публичная проекция в `App.sessions`: `id`, `address`, `password`, `created_at` и `is_srtp` — обычные неизменяемые поля; `generation_id`, `worker_id`, `desired_stream_count`, `last_seen`, traffic counters и флаги — atomics; `session_salt` и `tunnel_ip` — отдельные `std::sync::Mutex`; `stream_debug` и `cancel_token` — самостоятельные объекты. Это не владелец dataplane crypto/session state.
+- `HotSession` — dataplane-owned запись в `Slab`: peer/local endpoint, AES/HMAC contexts для входящего и исходящего трафика, `OutState`, `ReplayState`, tunnel/route registration, worker/stream параметры, timestamps и traffic accounting. Вложенный `HotSessionCold` содержит изменяемые `password`, `generation_id`, `session_salt`, исходные `key`/`out_key` и `Arc<Session>`.
+- `HotSession::legacy()` создаёт `Arc<Session>` одновременно с `HotSession`; `publish_created_session()` передаёт этот Arc в control plane через `try_send(SessionCreated)`. Событие может быть потеряно при заполненной очереди. Dataplane сохраняет собственную запись независимо от наличия публичной записи в `App.sessions`.
+- Некоторые значения дублируются между представлениями, но обновляются разными операциями: `activate_tunnel()` сначала меняет dataplane tunnel/route state, затем публичные `tunnel_ip`, `worker_id`, `desired_stream_count`, `has_tunnel`; `update_epoch()` меняет `HotSessionCold.password/generation_id/session_salt` и публичные `generation_id/session_salt`, но не публичный `Session.password`. Поэтому после cross-password epoch update публичный password может расходиться с dataplane password. `update_epoch()` также не пересоздаёт `HotSession` AES/HMAC contexts или `key`/`out_key`.
+- Traffic totals накапливаются в `HotSession`; `publish_counters()` переносит только непереданные дельты в публичные и глобальные atomics и обновляет `last_seen`. Публикация выполняется на maintenance tick и при удалении сессии, а не обязательно на каждый пакет. При удалении dataplane снимает route, сбрасывает публичный `has_tunnel`, отменяет `cancel_token` и отправляет `SessionClosed` через `try_send`.
 
-Это разные модели с разными владельцами. Не объединять их и не переносить синхронизацию полей без отдельного анализа.
+Это связанные, но неэквивалентные проекции с разными владельцами и разными моментами публикации. Их нельзя объединять или считать атомарно согласованными; при декомпозиции нужно явно сохранить дублирование, порядок обновления, возможную потерю событий и расхождение immutable public `password` с изменяемым dataplane password.
 
 ### 3.2. Жизненный цикл ProtocolRuntime
 
