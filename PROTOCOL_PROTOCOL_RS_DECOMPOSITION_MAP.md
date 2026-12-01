@@ -300,25 +300,29 @@ ControlEvent отправляются через один bounded mpsc sender ca
 
 `Payload` и `IngressBeforeTunnel` после dequeue ожидают permit semaphore capacity 128 прямо в control loop, затем запускаются отдельными Tokio tasks; поэтому насыщение semaphore останавливает дальнейший dequeue всех типов ControlEvent (head-of-line blocking). После запуска задачи обработка не сериализована по `session_id`; она повторно ищет текущую public Session по ID, поэтому событие может обработать уже обновлённую запись или не найти её. Control loop не подтверждает dataplane, что event успешно применён к `App.sessions`. События не содержат engine generation; см. §9.6–9.9.
 
-## 7. Диагностика и метрики: исправление ошибочной границы
+## 7. Диагностика и метрики: границы и реальные зависимости
 
-Предыдущая карта предлагала переносить строки 77–608 одним блоком как изолированную диагностику. Это неверно.
+Перенос исходного диапазона 77–608 одним блоком как изолированной диагностики неверен: в нём смешаны packet-path hooks, хранилища/серверы диагностики, глобальные счётчики и helper конфигурационного протокола.
 
-Фактические пересечения:
-- `pad_tunconf` (строка 203) — helper, используемый при формировании TUNCONF; не относится к независимому диагностическому API.
-- `GLOBAL_IO_COUNTERS` (506) и crypto/session/stream gauges (510–516) — глобальные метрики, связанные с engine/dataplane.
-- `record_crypto_op` (519) — вызывается криптографическим/packet path.
-- `record_packet_dpi` (226) — вызывается из обработки пакетов; его callers и feature gates необходимо проверить перед переносом.
-- `DPI_RING`/broadcast имеют собственную синхронизацию и lifetime.
-- `ThreadCpuFrame`/ `SyscallsFrame` и syscall listener — отдельная диагностическая ветвь.
+Подтверждённые связи в текущем source snapshot:
 
-Следовательно, целевое разбиение должно быть логическим, а не диапазонным:
-1. DPI capture/storage/server.
-2. Syscall diagnostics server/types.
-3. Shared metrics/counters — отдельный модуль, если его фактические consumers это подтверждают.
-4. TUNCONF formatting helper остаётся в protocol/config/control модуле, пока не найдено более точное место.
+- `pad_tunconf` — простой форматирующий helper (`base.to_owned())), вызываемый при формировании TUNCONF; это не диагностический API и не самостоятельная подсистема.
+- DPI capture вызывается из входящего packet path и из успешных outbound send paths. `should_record_dpi` ограничивает выборку (control packets — с временным интервалом; обычный payload — 1 из 512 и тот же минимальный интервал) и в сборке без `diagnostics` всегда возвращает false. Включение `dpi_enabled` в engine также выполняется только при feature `diagnostics` и зависит от наличия broadcast receivers.
+- `record_dpi` независимо пытается записать кадр в `DPI_RING` через `try_write` и отправляет его в `DPI_BROADCAST` даже если запись в ring не удалась. Ring ограничен 100 кадрами; broadcast capacity — 64. Чтение ring выполняют TCP DPI server и web-panel endpoint `api_diagnostics_dpi`; web-panel также читает его длину для stats. Следовательно, DPI storage имеет как packet-path producer, так и внешние consumers, и его нельзя переносить только вместе с TCP listener.
+- `run_dpi_server` доступен только при feature `diagnostics`; слушает loopback `127.0.0.1:46003`. Web-panel DPI endpoint читает ring напрямую и является отдельным consumer.
+- `GLOBAL_IO_COUNTERS` обновляется из `ProtocolEngine::on_io_counters`; web-panel `stats` читает snapshot для UDP/TUN статистики. Это общий контракт между dataplane и web-panel, а не локальная деталь diagnostics server.
+- `ACTIVE_SESSIONS_GAUGE`, `HOT_SESSION_CAPACITY_GAUGE`, `ENGINE_EPOCHS_GAUGE`, `STREAM_REPAIRS_GAUGE` и `STREAM_INVENTORY_GAUGE` публикуются engine и читаются web-panel monitoring. `HOT_SESSION_CAPACITY_GAUGE` — high-water mark через `fetch_max`, а не текущая capacity. `epoch_snapshot_len()` читает `ENGINE_EPOCHS_GAUGE`.
+- `CRYPTO_OPS_COUNTER` увеличивается через `record_crypto_op` в двух packet/crypto paths при включённом diagnostics observability; в проверенных `protocol.rs` и `web_panel/monitoring.rs` reader не найден. Не считать его активным внешним API без подтверждения другого consumer.
+- `ThreadCpuFrame` и `SyscallsFrame` — типы wire-формата syscall stream; `SYSCALLS_BROADCAST` имеет capacity 16, а `serve_syscalls_client` подписывается на него. В проверенных `protocol.rs`, `dataplane/dataplane.rs`, `transport/tokio_io.rs`, `main.rs` и `web_panel/monitoring.rs` producer `SyscallsFrame`/вызов `SYSCALLS_BROADCAST.send()` не найден. Поэтому наличие consumer и типов не доказывает, что поток получает кадры. `SYSCALLS_CLIENTS` отдельно учитывает активных клиентов через RAII и управляет включением syscall observability на dataplane tick.
 
-Даже после такого разбиения диагностика не объявляется «низкорисковой» до проверки внешних ссылок, cfg(feature) gates, всех callers и глобальных статических объектов.
+Целевое разбиение должно быть логическим, с явными межмодульными контрактами:
+1. DPI capture policy и packet-path hooks остаются рядом с packet/engine path; ring/broadcast storage и TCP/web-panel readers могут быть вынесены отдельно, но с сохранением общего lifetime и поведения при lock contention/lag.
+2. Syscall wire types, broadcast и TCP listener — отдельная ветвь, но producer отсутствует в проверенных call sites. До декомпозиции нужно установить, является ли отсутствие producer намеренным, незавершённой реализацией или producer находится вне проверенного набора файлов.
+3. Shared I/O counters и engine gauges нельзя переносить в изолированный diagnostics module без сохранения writer/reader API для dataplane и web-panel monitoring.
+4. `CRYPTO_OPS_COUNTER` пока следует считать внутренним счётчиком с неустановленным внешним назначением.
+5. `pad_tunconf` остаётся в protocol/config/control path, а не в diagnostics.
+
+Эта карта фиксирует найденные зависимости, но не доказывает полноту всех внешних ссылок во всём репозитории. Перед переносом нужно повторно проверить все Rust consumers и feature gates на актуальном source snapshot.
 
 ## 8. Кандидатная структура модулей
 
