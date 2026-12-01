@@ -5552,8 +5552,10 @@ mod tests {
         let mut replay = ReplayState::new();
         assert!(replay.accept(100));
         assert!(replay.accept(16_483));
-        assert!(replay.accept(100));
+        assert!(!replay.accept(100));
         assert!(!replay.accept(99));
+        assert!(replay.accept(101));
+        assert!(!replay.accept(101));
 
         let mut replay = ReplayState::new();
         assert!(replay.accept(100));
