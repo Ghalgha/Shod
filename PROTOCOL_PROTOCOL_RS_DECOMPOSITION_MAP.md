@@ -326,24 +326,24 @@ ControlEvent отправляются через один bounded mpsc sender ca
 
 ## 8. Кандидатная структура модулей
 
-Это гипотеза целевой структуры, не готовое задание на перемещение.
+Это гипотеза целевой структуры, не готовое задание на перемещение. Содержимое ниже сопоставлено с текущими владельцами и потребителями; названия файлов не означают, что каждый блок уже имеет самостоятельную границу.
 
 | Модуль-кандидат | Содержимое | Что проверить до переноса |
 |---|---|---|
-| `diagnostics/dpi.rs` | DPI frame/ring, sampling, redaction, TCP listener | packet callers, внешние exports, cfg gates, locks |
-| `diagnostics/syscalls.rs` | syscall frames/listener/client lifecycle | producers/consumers и feature gates |
-| `metrics.rs` | shared atomics, gauges, IO counters | все места чтения/записи; не смешивать с listener |
-| `session.rs` | public Session и связанные типы | main.rs App fields и web-panel callers |
-| `credentials.rs` | Credential/CredentialSet, build/refresh/access helpers | DB, derived_keys, snapshots, crypto derivation |
-| `epoch.rs` | PasswordEpochSlot/State, admission, snapshot helpers | GETCONF, janitors, engine factory, lock order |
-| `protocol/replay.rs` | ReplayState | Внешних callers нет; принадлежит HotSession; перенос без wire изменений, нужны boundary/reference-model tests |
-| `rtp_crypto.rs` | AES/HMAC/RTP/SRTP wrapping helpers | byte-level fixtures and packet callers |
-| `stream_state.rs` | inventory/repair/debug state | HotSession/engine ownership and identity isolation |
-| `commands.rs` | ProtocolCommand/ControlEvent | both sides of bounded channel |
-| `runtime.rs` | ProtocolRuntime/start/factory/snapshots | App handle and shutdown lifecycle |
-| `control/` | control_loop, GETCONF, GETWORKERS, DISCONNECT | DB/epoch/session lock graph |
-| `engine/` | ProtocolEngine and DataplaneLogic | central hot-state owner; last-stage extraction |
-| `maintenance.rs` | janitors, traffic flush, session cleanup | main.rs lifecycle and App access |
+| `diagnostics/dpi.rs` | `DpiFrame`, ring/broadcast, sampling, запись кадров и TCP listener | `record_packet_dpi` вызывается из packet paths; ring также читает `web_panel/monitoring.rs`. Маскирование применяется к `detail`, но отдельные поля `password` и `salt` остаются в кадре. Общие request/read-write helpers используются обоими диагностическими TCP-серверами — определить общий модуль, а не дублировать их |
+| `diagnostics/syscalls.rs` | `ThreadCpuFrame`, `SyscallsFrame`, broadcast, listener и client lifecycle | В проверенных Rust-исходниках найден consumer `SYSCALLS_BROADCAST`, но не найден producer кадров/вызов `send`; не проектировать перенос как будто publisher уже существует. Сохранить feature gate и связь с metrics |
+| `metrics.rs` | `GLOBAL_IO_COUNTERS`, atomics/gauges и функции публикации/учёта | Сверить writers в engine/dataplane и readers в `web_panel/monitoring.rs`; не смешивать counters с TCP listeners. Для `CRYPTO_OPS_COUNTER` найден increment path, но reader в проверенных monitoring/diagnostic consumers не найден |
+| `session.rs` | Публичный `Session`, `StreamDebugMetrics` и `StreamDebugSnapshot` | `App.sessions` и поля `App` используют тип из `protocol`; проверить все main.rs/web-panel callers и сохранить публичный путь. Не переносить вместе с ним engine-owned `HotSession`/`HotSessionCold`; debug state имеет отдельный lifecycle и потребителей |
+| `credentials.rs` | `Credential`/`CredentialSet`, build/refresh и credential-access helpers | Зависимости от DB, `App.derived_keys`, process snapshots и crypto derivation; `CredentialSet` передаётся в dataplane через `ProtocolCommand` и используется runtime factory. Развести credential access/routing helpers, если их DB-зависимость размывает границу |
+| `epoch.rs` | `PasswordEpochSlot`/`PasswordEpochState`, per-password lock и admission helpers | Проверить GETCONF, janitors и lock order. Не смешивать control-plane password epoch с engine `EpochValue`: это разные представления. `EPOCHS_SNAPSHOT` — runtime/engine snapshot, а `CREDENTIALS_SNAPSHOT` не относится к epoch state |
+| `protocol/replay.rs` | `ReplayState` и его алгоритм replay-window | Внешних Rust callers вне `protocol.rs` не найдено; состояние встроено в `HotSession`. Сохранить текущий API/алгоритм без wire изменений; нужны boundary/reference-model tests |
+| `rtp_crypto.rs` | Кандидатно: AES/HMAC key helpers, RTP parsing, SRTP unwrap/wrap и packet crypto primitives | Это не автономный диапазон: AES/HMAC contexts принадлежат `Credential`/`HotSession`, операции используют `OutState`, `ReplayState`, `DecodedPacket` и packet buffers. Сначала определить узкий API и byte-level fixtures; иначе перенос создаст обратные зависимости на engine state |
+| `stream_state.rs` | Engine-owned inventory/repair state и связанные алгоритмы | Проверить ownership в `ProtocolEngine`, identity isolation и lifecycle. `StreamDebugMetrics` находится на public `Session` и имеет отдельный cross-layer lifecycle — не объединять автоматически с engine stream state |
+| `commands.rs` | `ProtocolCommand`/`ControlEvent` и их wire-internal payload types | Проверить обе стороны bounded channels, enqueue failure semantics и зависимости вариантов от `CredentialSet`, `Session`, `IoCounters` и oneshot |
+| `runtime.rs` | `ProtocolRuntime`, `start`, engine factory и process snapshots | Проверить `App.dataplane`, повторное создание engine, snapshot publication/read order, control task и shutdown lifecycle |
+| `control/` | `control_loop`, GETCONF, GETWORKERS, DISCONNECT и ingress-before-tunnel handling | Проверить DB/epoch/session lock graph, параллельность handlers, command enqueue и side effects до/после enqueue |
+| `engine/` | `ProtocolEngine`, `DataplaneLogic` и engine-owned hot state | Центральный владелец packet-path state; извлекать последним, после определения границ предыдущих модулей |
+| `maintenance.rs` | session/password janitors, epoch sweeper, traffic flush и public-session cleanup | Проверить вызовы из `main.rs`, task lifecycle, доступ к `App` и финальный flush при shutdown |
 
 Не обязательно создавать все эти файлы. Сначала нужно доказать, что модуль имеет самостоятельное владение и узкие зависимости. Если модуль лишь переносит код и получает десятки параметров/приватных полей, граница выбрана неправильно.
 
