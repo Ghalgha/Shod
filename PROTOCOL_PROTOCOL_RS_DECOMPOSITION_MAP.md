@@ -129,7 +129,7 @@ Snapshots статические и живут дольше одного `Protoc
 | 1–76 | Imports, константы и начальные настройки | Импорты и compile-time настройки |
 | 77–289 | DPI frame/ring/broadcast, sampling, форматирование и запись packet capture; `pad_tunconf` | `pad_tunconf` — протокольный helper, не самостоятельная диагностика; здесь же `epoch_snapshot_len` |
 | 290–442 | DPI TCP listener, client lifecycle и request/response helpers | Диагностический listener и его клиенты |
-| 443–505 | `ThreadCpuFrame`, `SyscallsFrame` и `SYSCALLS_BROADCAST` | Типы и канал syscall diagnostics; producer в проверенном scope не найден (см. §9.14) |
+| 443–505 | `ThreadCpuFrame`, `SyscallsFrame` и `SYSCALLS_BROADCAST` | Типы и канал syscall diagnostics; producer в проверенном scope не найден (см. §9.2) |
 | 506–531 | Global IO/crypto/session/stream metrics и счётчик syscall clients | Shared metrics; обновляются разными участками engine/control path |
 | 532–608 | Syscall diagnostics server/client lifecycle | Диагностический listener |
 | 609–669 | Password epoch primitives, `CredentialAccess` и `SessionEpochIdentity` | Общие auth/epoch-типы; не единый изолированный блок |
@@ -1076,46 +1076,119 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Эти suites подтверждают внутренние контракты соседних компонентов, но не доказывают их интеграционную корректность через ProtocolEngine. Отдельно нужны integration tests на RouteTable registration ↔ HotSession lifecycle, PacketOutput backpressure/drop ↔ counter publication, fragmented ingress ↔ source validation/accounting, DTLS handshake ↔ negotiated map ↔ legacy admission, и shutdown drain/timeout.
 
-## 12. Порядок декомпозиции после lifecycle/restart audit
+## 12. Порядок декомпозиции и рабочая инструкция
 
-Этот порядок — рекомендуемая последовательность структурных этапов, а не разрешение на изменение кода. Перед первым переносом всё ещё требуется снять baseline именно с целевой ветки и проверить точные feature/target settings.
+Документ является руководством к поэтапной структурной декомпозиции. Он не разрешает менять поведение программы и не заменяет отдельное разрешение пользователя на изменение кода. Функциональные дефекты, спорные security semantics и изменения протокола оформляются отдельно от механического переноса.
 
-1. **Characterization tests до переноса lifecycle-кода.** Зафиксировать ReplayState boundaries; partial delivery и saturation обеих очередей; head-of-line blocking при 128 занятых control permits; SessionCreated rejection/overflow orphan; stale ControlEvents и engine restart; монотонность и отсутствие повторного использования session ID/registration ID при internal engine restart (оба счётчика — process-wide `AtomicU64`, поэтому их начальное значение сбрасывается только при новом процессе); in-flight handler после удаления Session; per-session handler interleavings GETCONF/GETWORKERS/Ingress/DISCONNECT; GETWORKERS cross-password target authorization; shutdown command queue без drain, UDP/TUN flush и join timeout; финальную публикацию traffic counters и accounting после удаления App.sessions до DB flush; StreamRepairRound inactive orphan retention; GETWORKERS desired_count/inventory invalidation и command failure; ACTIVE_SESSIONS_GAUGE и IO counter baseline после restart; фактическое состояние StreamDebug. Эти тесты должны сначала описывать текущую семантику/дефекты; исправления поведения оформлять отдельно.
-2. **ReplayState → protocol/replay.rs.** Самый узкий кандидат: по ранее выполненному поиску внешние Rust callers вне `protocol.rs` не обнаружены; поскольку полный поиск выполнялся на историческом source snapshot, перед переносом повторить поиск по всей целевой ветке. У ReplayState нет DB/App/Tokio/RouteTable/PacketOutput/crypto-key зависимостей в проверенной реализации. Сохранить алгоритм, visibility и вызовы HotSession без изменения.
-3. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить прежний путь через re-export; lock_password_epoch и другие App/DB helpers оставить в control plane. Не объединять этот перенос с engine EpochValue cache.
-4. **Diagnostics decomposition — только после решения по SYSCALLS_BROADCAST.** Не переносить диапазон 77–608 одним блоком. Отделить read-only listeners, producers, shared metrics и TUNCONF. Отсутствующий SyscallsFrame producer оформить отдельной задачей; перенос listener не должен маскировать отсутствие producer.
-5. **Stream state.** Сначала определить API между stream control state и engine-owned HotSession/RouteTable; отдельно согласовать orphan retention в StreamRepairRound (§9.12); переносить только после этого boundary.
-6. **Control-plane handlers (GETCONF/GETWORKERS/DISCONNECT).** После сохранения sequence diagrams, lock-order map и characterization tests. Не менять auth, epoch update, DB transaction, queue delivery и route activation одновременно.
-7. **Session/CredentialSet lifecycle.** Поздний этап: Session — публичный межслойный контракт; Session.cancel_token пока не имеет потребителя; HotSession/HotSessionCold тесно связаны с ProtocolEngine; credentials builder зависит от App DB, derived key cache и snapshots. Сначала решить cancellation contract, engine-generation tagging и final counter flush, затем проектировать модульные API. Сохранять прежний public path через re-export, если тип перемещается.
-8. **Runtime/factory/snapshots и ControlEvent lifecycle.** После интеграционных restart tests. Не менять очереди, snapshot semantics, engine-generation semantics и restart policy в одном коммите.
-9. **ProtocolEngine и DataplaneLogic — последними.** Это ядро, от которого зависят packet IO, HotSession, RouteTable, metrics, crypto и runtime supervisor.
+### 12.1. Обязательные правила каждого этапа
 
-Старое предложение «перенести diagnostics 77–608 первым действием» отменено. ReplayState остаётся первым реальным кандидатом на структурный перенос, но только после characterization tests и проверки текущего baseline.
+1. Работать только в migration/phase-1-foundation; перед началом зафиксировать фактический HEAD и убедиться, что рабочее дерево не содержит посторонних изменений.
+2. Сверить SHA исходников с source manifest в начале документа. Если SHA изменился, повторно проверить относящиеся к нему утверждения и обновить manifest до переноса.
+3. До изменения снять baseline затронутого package и feature/target combinations, используя те же команды, что и CI ветки. Если точные команды CI не установлены, сначала получить их из workflow; не подменять неизвестные настройки предположениями.
+4. За один этап перемещать одну самостоятельную ответственность. Не объединять перенос с исправлением алгоритма, auth, concurrency, queue semantics, lifecycle, логирования или производительности.
+5. Сохранять существующие Rust paths через pub use/pub(crate) use, если они используются вне нового модуля. Не расширять видимость без подтверждённого caller.
+6. Переносить относящиеся к ответственности unit tests вместе с реализацией, сохраняя их поведение и coverage. Тесты, проверяющие интеграцию через ProtocolEngine, оставить на уровне engine.
+7. После изменения выполнить проверки из §11, сравнить diff и убедиться, что изменения ограничены перемещением, импортами, re-export и минимально необходимой видимостью.
+8. Не запускать CI без отдельного разрешения. Если CI запущен по разрешению пользователя, после запуска остановиться и дождаться результата; не начинать следующий этап до получения результата.
+9. Если baseline не проходит, зафиксировать исходные ошибки отдельно. Не исправлять их в рамках переноса и не приписывать переносимому модулю.
+10. Любое расхождение между картой и фактическим кодом сначала исправить в документе, затем пересмотреть план текущего этапа.
 
-Для каждого этапа diff должен содержать только переносы, импорты и минимальные изменения visibility. Любое исправление найденных lifecycle/accounting defects — отдельный согласованный этап. После запуска CI работу остановить и дождаться результата пользователя.
+### 12.2. Последовательность модулей
+
+1. **ReplayState → protocol/replay.rs.** Изолированный алгоритм без зависимостей от App, DB, Tokio, RouteTable, PacketOutput и crypto contexts. Подробная инструкция и критерии приёмки — §12.3.
+2. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить существующий путь типов через re-export. Оставить lock_password_epoch и helpers, зависящие от App/DB, в control plane. Не объединять с engine-owned EpochValue cache.
+3. **Diagnostics.** Разделить listeners, wire frame types, metrics и TUNCONF helpers по фактическому ownership. Не перемещать старый диапазон 77–608 одним блоком. До отдельного изменения функциональности сохранить установленный факт: в проверенном scope consumer SYSCALLS_BROADCAST найден, publisher не найден.
+4. **Stream inventory/repair.** Выделять чистые типы/алгоритмы отдельно от orchestration, которая изменяет HotSession, RouteTable и отправляет ControlEvent/ProtocolCommand. Сохранить identity key password + generation + salt, cadence, retry/expiry и queue failure semantics.
+5. **Control-plane handlers.** Разделять GETCONF, GETWORKERS и DISCONNECT только после фиксации их sequence diagrams, lock order, DB scopes, credentials semantics и enqueue failure paths. Не менять auth policy или транзакционность.
+6. **Session/CredentialSet lifecycle.** Поздний этап из-за связи public Session, HotSession/HotSessionCold, DB, derived key cache, snapshots, janitors и accounting. Сохранить публичные пути и раздельное владение control/dataplane.
+7. **Runtime, factory, snapshots и ControlEvent lifecycle.** После фиксации restart/shutdown semantics, generation tagging, bounded queue behavior и counter publication. Не менять restart policy или delivery guarantees в рамках структурного переноса.
+8. **ProtocolEngine и DataplaneLogic.** Последними: это интеграционное ядро, связывающее packet IO, HotSession, RouteTable, crypto, metrics и runtime.
+
+Полный integration characterization всего runtime не является предварительным условием для первого изолированного ReplayState-переноса. Он обязателен перед этапами, которые затрагивают соответствующие lifecycle, queue, control-plane или runtime boundaries.
+
+### 12.3. Рабочая инструкция первого этапа: ReplayState
+
+**Текущий source snapshot:** rust-server/src/protocol/protocol.rs, SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8.
+
+**Текущая реализация:**
+- ReplayState: строки 938–1017.
+- Константы REPLAY_WINDOW_BITS = 16_384 и REPLAY_WORD_BITS = 64.
+- Поле HotSession.replay: строка 1067.
+- Создание состояния: HotSession::legacy, строка 1128.
+- Первичная обработка replay sequence при создании сессии: строки 2035–2037.
+- Проверка входящего sequence в существующей сессии: строки 2626–2632.
+- Существующие replay tests находятся в общем tests module; точные имена перечислены в §11.
+
+**Целевой файл:** rust-server/src/protocol/replay.rs.
+
+**Переместить без изменения алгоритма:**
+- структуру ReplayState;
+- константы REPLAY_WINDOW_BITS, REPLAY_WORD_BITS;
+- реализацию new, accept, set_srtp_bit, clear_advanced, test_srtp_bit;
+- относящиеся исключительно к ReplayState unit tests.
+
+**Оставить в protocol.rs:**
+- поле HotSession.replay;
+- инициализацию ReplayState::new();
+- оба места вызова accept();
+- интеграционные тесты, создающие HotSession/ProtocolEngine.
+
+**Модульная связность и видимость:**
+- объявить дочерний модуль mod replay;
+- сохранить прежний доступ к типу из родительского модуля через pub use replay::ReplayState (либо эквивалентный re-export с минимальной видимостью, согласованной с текущими callers);
+- поскольку родительский модуль вызывает accept(), сделать этот метод доступным родителю и его дочерним модулям, например pub(super); не оставлять его приватным внутри replay.rs, иначе вызовы из родительского protocol.rs не скомпилируются;
+- new() сохранить не шире текущего pub(crate), остальные внутренние bitmap methods оставить приватными;
+- не добавлять зависимости в Cargo.toml и не менять wire format.
+
+**Characterization cases до переноса:**
+1. Первый sequence принимается; повтор того же sequence отклоняется.
+2. Forward movement на 1 и на 16 383 принимается; forward movement на 16 384 и более сбрасывает старое окно и принимает новый highest.
+3. Пакет позади highest на 16 383 принимается, если его bitmap bit ещё не установлен; на 16 384 — отклоняется.
+4. Проверить границу half-range: forward distance 32 767 трактуется как forward; 32 768 не трактуется как forward и проходит backward/stale ветвь согласно текущему алгоритму.
+5. Проверить переходы через u16 wrap в обе стороны, включая дубликаты до и после wrap.
+6. Проверить повторное использование bitmap slot после продвижения окна на 16 384 и на 16 385 позиций: старый bit не должен ошибочно блокировать новый sequence.
+7. Проверить out-of-order последовательности внутри окна, повторную доставку каждого принятого элемента и stale values за пределами окна.
+8. Сравнить детерминированные и seeded-random последовательности с независимой reference model, основанной на расширенном монотонном sequence space и множестве уже принятых значений в активном окне. Reference model не должна повторять bitmap implementation или его modulo-indexing.
+9. Сохранить текущие тесты wrap, 100 000 последовательных пакетов, duplicates/stale и upper-half initial sequence. Тест ten_clients_one_gigabit_replay_path_is_predictable оставить в protocol integration/performance suite: он проверяет независимые экземпляры и accounting fixture, а не только внутреннюю реализацию bitmap.
+
+**Критерии приёмки переноса:**
+- все существующие replay assertions сохраняют результат;
+- новые boundary/reference-model tests проходят до и после переноса с идентичными результатами;
+- два call sites в ProtocolEngine продолжают вызывать тот же алгоритм;
+- HotSession сохраняет одно независимое ReplayState на каждую сессию;
+- внешний путь к ReplayState и crate visibility не ломаются;
+- diff не содержит изменения replay semantics, session lifecycle, packet handling или wire protocol.
+
+Не исправлять возможные ошибки алгоритма в этом этапе. Если reference model выявит расхождение с текущим поведением, остановить перенос и вынести результат на отдельное решение пользователя.
+
+### 12.4. Проверки после переноса
+
+Для первого ReplayState этапа обязательны:
+- исходный и итоговый cargo fmt --check;
+- тесты rust-server, включающие replay unit tests и protocol integration tests;
+- cargo clippy с feature/target settings CI;
+- все затронутые server targets;
+- проверка git diff --check, списка изменённых файлов и публичных/re-export путей.
+
+Общие runtime integration tests из §11 обязательны на соответствующих этапах §12.2, но не должны искусственно блокировать изолированный перенос ReplayState.
 
 ## 13. Вывод и критерий готовности
 
-Эта версия карты исправляет обнаруженные ошибки:
-- диагностика больше не считается одним изолированным диапазоном;
-- отделены diagnostics, metrics и TUNCONF helper;
-- добавлены GETWORKERS и DISCONNECT;
-- описан фактический lifecycle ProtocolRuntime и snapshots;
-- исправлено утверждение о DB lock и logging;
-- уточнены visibility команд/событий и внешние ссылки main.rs;
-- исправлены границы Session/HotSession и тестового блока;
-- порядок декомпозиции пересмотрен.
+**Документ готов как пошаговое руководство к структурной декомпозиции при соблюдении preflight gates §12.1.** Он определяет:
+- проверенную архитектуру, ownership и cross-layer boundaries;
+- зависимости и эффекты команд/событий;
+- фактические runtime, queue, restart, shutdown и accounting semantics;
+- тестовый inventory и известные integration gaps;
+- последовательность модулей с учётом риска;
+- точный scope, видимость, call sites, characterization cases и критерии приёмки первого ReplayState-переноса;
+- обязательные проверки каждого этапа и границы, за которыми структурный перенос превращается в изменение поведения.
 
-**Критерий готовности этой карты ещё не достигнут.** Для diagnostics-кандидата перечислены найденные внешние Rust callers и основные чтения/записи состояния, но это не полная карта всего protocol.rs. Кроме того, lifecycle/restart audit выявил неучтённые детали shutdown timeout и ограниченного UDP flush; их добавление не означает завершения анализа runtime. Для syscall части в проверенном Rust-дереве publisher не найден — это наблюдение в пределах проверенного scope, а не доказательство отсутствия producer во всех возможных build scripts, generated sources или внешних процессах.
+Готовность руководства не означает, что все integration gaps уже закрыты, что CI baseline уже снят или что код разрешено менять. Baseline и точные feature/target settings фиксируются непосредственно перед каждым соответствующим изменением. Runtime/lifecycle characterization выполняется до этапов, затрагивающих эти подсистемы, а не откладывает первый изолированный ReplayState этап.
 
-Перед объявлением карты завершённой требуется:
-1. Зафиксировать точный HEAD и SHA каждого исходника, который используется в каждом разделе, а не только трёх основных файлов.
-2. Завершить field-level ownership/read/write map для ProtocolEngine, stream inventory/repair, DTLS/crypto, RouteTable и PacketOutput.
-3. Проверить все команды ProtocolCommand и все ControlEvent: producer, queue semantics, consumer, mutation effects, failure paths.
-4. Проверить все async task boundaries, locks/atomics, cancellation, restart/shutdown и counter publication paths.
-5. Сверить таблицу тестов с фактическими #[test]/#[tokio::test] функциями и отдельно обозначить отсутствующие integration tests.
-6. Повторить cross-reference scan после исправлений и проверить, что рекомендуемый порядок декомпозиции соответствует найденным зависимостям.
+Ограничения остаются обязательными:
+1. Не менять код, тесты, workflow или поведение без отдельного разрешения пользователя.
+2. Не запускать CI без отдельного разрешения; после разрешённого запуска CI остановиться и ждать результата.
+3. Любые исправления найденных функциональных/security/concurrency defects выполнять отдельными согласованными изменениями, не смешивая их с переносом.
+4. Если фактический source SHA отличается от manifest, повторно проверить соответствующую часть документа до применения инструкции.
 
-До закрытия этих пунктов документ считать рабочей картой аудита, а не окончательным основанием для перемещения кода.
-
-В этом изменении допускается только документация. Исходный код, тесты, workflow и CI не изменять/не запускать без отдельного разрешения.
+В этом документальном изменении исходный код, тесты, workflow и CI не затрагиваются.
