@@ -351,6 +351,8 @@ ControlEvent отправляются через один bounded mpsc sender ca
 
 Видимость символа и наличие внешнего caller — разные факты. Подтверждённые обращения в `main.rs`:
 
+Повторная точечная сверка §9.15 и §9.18 выполнена на текущем source snapshot ветки `migration/phase-1-foundation` (tree commit `8bff6248f5b82ee53a5f9f11680965e381fb5139`): `protocol.rs` blob `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8`, `main.rs` blob `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, `rust-client/src/protocol/protocol.rs` blob `4b50656fa6f9b18b0ccf13250b61602a4b3d78dd`. Полный поиск callers, описанный ниже в §9.1, относится к указанному там историческому commit; его нельзя считать заново выполненным для всего текущего дерева только на основании этой точечной проверки.
+
 | Символ | Внешнее использование |
 |---|---|
 | `Session` | импортируется в App; App хранит `DashMap<u64, Arc<Session>>` |
@@ -373,7 +375,7 @@ ControlEvent отправляются через один bounded mpsc sender ca
 
 ## 9.1. Результат полного поиска внешних ссылок по rust-server
 
-Проверка выполнена по дереву исходников Rust на commit `d55487f4ebf93c0ffb037d75b120bea392d3d3d9`; blob SHA `protocol.rs` совпадает с SHA, указанным в заголовке. Просмотрены `main.rs`, `web_panel.rs`, все Rust-модули `web_panel/`, `dataplane/dataplane.rs`, `config/`, `packet/`, `proxy/`, `transport/`, `tun/`, `network/`, `diagnostics/` и сам `protocol.rs`. Это поиск по Rust-коду пакета, а не только по main.rs. Встроенные тесты protocol.rs учитываются отдельно; HTML/JS assets не являются Rust callers.
+Полный поиск выполнен по дереву исходников Rust на историческом commit `d55487f4ebf93c0ffb037d75b120bea392d3d3d9`; blob SHA `protocol.rs` совпадает с SHA, указанным в заголовке. Этот результат фиксирует состояние того commit, а не гарантирует неизменность всех внешних callers на текущем HEAD. Тогда были просмотрены `main.rs`, `web_panel.rs`, все Rust-модули `web_panel/`, `dataplane/dataplane.rs`, `config/`, `packet/`, `proxy/`, `transport/`, `tun/`, `network/`, `diagnostics/` и сам `protocol.rs`. Это поиск по Rust-коду пакета, а не только по main.rs. Встроенные тесты protocol.rs учитываются отдельно; HTML/JS assets не являются Rust callers.
 
 ### Подтверждённые внешние callers
 
@@ -462,7 +464,7 @@ Metrics должны иметь отдельного владельца/моду
 
 ## 9.3. Анализ следующего кандидата: ReplayState и RTP/SRTP
 
-Проверен исходный `protocol.rs` на целевой ветке; blob SHA по-прежнему `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8`, 6 280 строк. Дополнительно выполнен поиск всех Rust-файлов `rust-server/src` на текущем commit `8d31b20e7fa4b4a104a488c91e431c6f838afa18`.
+Реализация `protocol.rs` имеет blob SHA `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8` (6 280 строк), который совпадает с текущим source snapshot. Полный поиск всех Rust-файлов `rust-server/src`, упомянутый ниже, был выполнен на историческом commit `8d31b20e7fa4b4a104a488c91e431c6f838afa18`; его отрицательные результаты следует считать привязанными к тому дереву, пока поиск не повторён на новом HEAD.
 
 ### ReplayState: зависимости и владение
 
@@ -700,19 +702,6 @@ Session.password — неизменяемый String, задаваемый в Se
 
 Это подтверждённая частичная последовательность side effects при bounded queue failure. Повторный GETCONF может повторить операции, но нельзя считать, что все промежуточные состояния автоматически откатываются. Characterization tests должны искусственно заполнить command queue перед каждым enqueue boundary и зафиксировать DB, App.sessions, HotSession, RouteTable и client response state. Не менять порядок/rollback semantics при переносе.
 
-
-
-### 9.15. GETWORKERS не инвалидирует stream inventory
-
-Проверено по handle_getworkers, ProtocolCommand::UpdateDesiredStreams/on_command и reconcile_streams.
-
-- handle_getworkers обновляет desired_stream_count у всех подходящих public Session и ставит UpdateDesiredStreams через command(). Ошибка enqueue намеренно игнорируется (let _ = command(...)).
-- ProtocolEngine::on_command(UpdateDesiredStreams) обновляет desired_stream_count у соответствующих HotSession и public Session, но не устанавливает stream_inventory_dirty = true.
-- reconcile_streams перестраивает StreamInventory только если stream_inventory_dirty == true или прошло STREAM_INVENTORY_RESYNC_MS = 60 секунд с предыдущего полного resync. Сам reconcile запускается чаще (каждые 3 секунды), но без dirty flag использует сохранённый inventory.
-- Следовательно, даже при успешной доставке UpdateDesiredStreams новое desired_count не отражается в StreamInventory до следующего полного resync (потенциально до 60 секунд). В этот период repair/alive logic рассчитывает missing workers по старому desired_count.
-- Если command enqueue не прошёл, public App.sessions уже содержит новое desired_stream_count, а HotSession/StreamInventory остаются со старым значением; ошибка не возвращается клиенту из handle_getworkers.
-
-Это подтверждённая задержка согласования и потенциальная рассинхронизация control/public state с dataplane stream inventory. Не исправлять в рамках структурного перемещения. Нужны tests для роста и уменьшения desired_count, успешного enqueue, queue-full отказа и проверки момента пересборки inventory; отдельно согласовать, должен ли UpdateDesiredStreams помечать inventory dirty и как сообщать enqueue failure.
 
 
 ### 9.6. Аварийный перезапуск dataplane и восстановление
@@ -957,6 +946,20 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Это metrics/logging consistency issues, не packet routing defects. Не сбрасывать static gauges и не менять delta semantics вместе с декомпозицией. Добавить characterization tests: engine с N sessions → restart/new empty engine → проверить ACTIVE_SESSIONS_GAUGE; отдельно проверить capacity gauge как high-water mark; error counters до/после restart и первый IoCounters event; финальный IO flush, который меняет counters после последнего on_io_counters callback.
 
+
+
+### 9.15. GETWORKERS не инвалидирует stream inventory
+
+Повторно сверено на текущем source snapshot с `handle_getworkers`, `ProtocolCommand::UpdateDesiredStreams`, его dataplane consumer и `ProtocolEngine::reconcile_streams`.
+
+- Клиент формирует запрос как `GETWORKERS:{password}|{desired_count}` (`rust-client/src/protocol/protocol.rs::workers_request`). Сервер выбирает пароль из payload, если он задан, иначе использует `session.password`.
+- `handle_getworkers` обновляет `desired_stream_count` у public `App.sessions`, совпадающих по выбранному password и caller `generation_id`, затем отправляет `UpdateDesiredStreams`. Ошибка enqueue игнорируется (`let _ = command(...)`).
+- Dataplane consumer обновляет `desired_stream_count` у совпадающих HotSession по password + generation_id и соответствующего public `Session`. Поле `session_salt` в команде отсутствует. Consumer не выставляет `stream_inventory_dirty = true`.
+- `reconcile_streams` запускается с cadence 3 секунды, но перестраивает inventory только при `stream_inventory_dirty` либо когда с момента предыдущего полного resync прошло не менее 60 секунд. Без этих условий он использует уже построенный `StreamInventory`.
+- Поэтому после успешно доставленного `UpdateDesiredStreams` HotSession уже содержит новое значение, но сохранённый `StreamInventory.desired_count` может оставаться старым до следующего полного resync. При отсутствии другого dirty-trigger задержка составляет до 60 секунд плюс до одного reconcile cadence (3 секунды); раньше inventory обновится, если его пометит dirty другой путь.
+- Если enqueue не прошёл, public `App.sessions` уже содержит новое значение, а HotSession и inventory сохраняют старое. Handler всё равно формирует `TUNWORKERS`; ошибка enqueue клиенту не сообщается.
+
+Это подтверждённая задержка согласования и потенциальная рассинхронизация control/public state с dataplane stream inventory. Не исправлять в рамках структурного перемещения. Нужны tests для роста и уменьшения desired_count, успешного enqueue, queue-full отказа и проверки момента пересборки inventory; отдельно согласовать, должен ли `UpdateDesiredStreams` помечать inventory dirty и как сообщать enqueue failure. Вопрос о выборе target password и проверке его связи с вызывающей Session разобран отдельно в §9.18.
 
 
 ### 9.16. Traffic accounting после удаления App.sessions
