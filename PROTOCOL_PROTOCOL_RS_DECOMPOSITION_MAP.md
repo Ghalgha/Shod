@@ -243,7 +243,7 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 
 ### 6.1. `ProtocolCommand` — control → dataplane
 
-Тип объявлен как `pub(crate)`:
+Тип объявлен как `pub(crate)` и содержит 12 вариантов:
 - `SendPlain`, `BroadcastPlain`
 - `ActivateTunnel`, `InjectTun`
 - `UpdateEpoch`, `SetAuthoritativeEpoch`
@@ -251,7 +251,9 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 - `ReplaceCredentials`
 - `DropSession`, `DropPassword`
 - `UpdateDesiredStreams`
-- `CompactMemory` с oneshot acknowledgement
+- `CompactMemory { completed: oneshot::Sender<bool> }`.
+
+`start()` создаёт `ControlEvent` channel capacity 1024; dataplane command queue — отдельная bounded queue, к которой обращается `command()` через `DataplaneHandle::try_send`. Успешный вызов `command()` означает enqueue, а не исполнение команды. `CompactMemory` дополнительно ждёт oneshot acknowledgement максимум 3 s.
 
 ### 6.2. `ControlEvent` — dataplane → control
 
@@ -262,7 +264,7 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 - `StreamRepair`
 - `IoCounters`
 
-При переносе сохранять visibility для фактических consumers, channel capacity, порядок событий, try_send semantics, ошибки закрытой/заполненной очереди и acknowledgement compaction. Не заменять non-blocking отправку в dataplane на `.send().await`.
+При переносе сохранять visibility для фактических consumers, обе независимые queue capacity, порядок событий, try_send semantics, ошибки закрытой/заполненной очереди и acknowledgement compaction. ControlEvent channel имеет capacity 1024; control loop дополнительно ограничивает одновременно выполняемые Payload/Ingress задачи semaphore capacity 128. Не заменять non-blocking отправку из dataplane на `.send().await`.
 
 #### Подтверждённая карта ProtocolCommand producer → engine consumer
 
@@ -274,11 +276,11 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 | InjectTun | process_ingress_before_tunnel_event | Проверяет source IPv4 against assigned tunnel IP, пишет пакет в TUN и учитывает uplink bytes. |
 | UpdateEpoch | handle_getconf | Обновляет cold password/generation/salt у конкретной HotSession и public generation/salt. |
 | SetAuthoritativeEpoch | handle_getconf | Удаляет HotSession, отставшие по password/generation/salt; обновляет engine EpochValue и snapshot. |
-| DisconnectPassword | handle_disconnect | Сначала отправляет requester OK, затем удаляет requester и все сессии того же password. |
+| DisconnectPassword | handle_disconnect | `on_command` пытается отправить `OK:disconnected` requester через `send_plain`, затем удаляет requester и остальные HotSession с тем же password; успешная отправка UDP не подтверждается. |
 | ReplaceCredentials | refresh_credentials | Удаляет HotSession, чьи пароли отсутствуют в новом CredentialSet, затем заменяет Arc snapshot. |
 | DropSession | drop_all_sessions, drop_exact_session, purge_stale_password_sessions, purge_replaced_worker_sessions, prune_public_sessions | Удаляет одну HotSession через remove_slot_with_reason. |
 | DropPassword | drop_password_sessions | Удаляет все HotSession с точным password. |
-| UpdateDesiredStreams | handle_getworkers | Обновляет desired_stream_count у HotSession с тем же password и generation. |
+| UpdateDesiredStreams | handle_getworkers | Обновляет `desired_stream_count` у HotSession с тем же password и generation, а также соответствующее atomic поле public Session. Не выставляет `stream_inventory_dirty`; inventory может обновиться при 60-секундном resync. |
 | CompactMemory | compact_memory | Перестраивает Slab и зависимые индексы/route slots, затем посылает oneshot acknowledgement. |
 
 Все варианты обрабатываются в одном ProtocolEngine::on_command. Producer-side вызовы используют общий command() → DataplaneHandle::try_send; это неблокирующая bounded queue операция. Ошибка queue full/closed возвращается вызывающему коду, но часть callers её игнорирует (см. §9.5). Важно различать producer wrapper, command queue и фактический on_command consumer: успешный try_send означает только enqueue, не исполнение.
@@ -288,13 +290,15 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 | Variant | Producer | Consumer effect |
 |---|---|---|
 | SessionCreated | publish_created_session | control_loop вставляет Arc<Session> в App.sessions после prune/limit checks. |
-| Payload | publish_created_session (через place_new_session при создании/замене HotSession); handle_existing (для последующих control payloads существующей HotSession) | control_loop запускает отдельную task, которая позже повторно ищет public Session и вызывает control payload handler. |
+| Payload | `publish_created_session` (через `place_new_session` при создании HotSession); `handle_existing` для последующих control payloads | `control_loop` ждёт semaphore permit, запускает отдельную task; task повторно ищет public Session по ID и вызывает handler, если запись ещё существует. |
 | SessionClosed | remove_slot_with_reason | control_loop удаляет App.sessions по session_id и отменяет Session token. |
 | IngressBeforeTunnel | handle_existing | control_loop запускает отдельную task для pre-tunnel ingress; handler затем ставит InjectTun command. |
 | StreamRepair | reconcile_streams | control_loop пишет WARN log с password tag, generation, missing workers and carrier counts. |
 | IoCounters | ProtocolEngine::on_io_counters | control_loop сравнивает счётчики ошибок/drops и пишет WARN log при росте. |
 
-ControlEvent отправляются через один bounded mpsc sender методом try_send. SessionCreated/Payload могут отправляться одной парой в указанном порядке; SessionClosed/SessionCreated/Payload при reconnect replacement — отдельная последовательность. Payload/Ingress обработка после dequeue асинхронна и не сериализована по session_id. Control loop не подтверждает dataplane, что event успешно применён к App.sessions. События не содержат engine generation; см. §9.6–9.9.
+ControlEvent отправляются через один bounded mpsc sender capacity 1024 методом `try_send`; все перечисленные producer-side вызовы игнорируют ошибку отправки. `SessionCreated` и первоначальный `Payload` отправляются двумя независимыми `try_send` в этом порядке: при заполнении/закрытии очереди возможна доставка только одного из них. `SessionClosed` также может потеряться, оставив public Session до janitor/prune. При reconnect replacement события закрытия/создания/payload не образуют транзакцию и могут быть частично потеряны.
+
+`Payload` и `IngressBeforeTunnel` после dequeue ожидают permit semaphore capacity 128 прямо в control loop, затем запускаются отдельными Tokio tasks; поэтому насыщение semaphore останавливает дальнейший dequeue всех типов ControlEvent (head-of-line blocking). После запуска задачи обработка не сериализована по `session_id`; она повторно ищет текущую public Session по ID, поэтому событие может обработать уже обновлённую запись или не найти её. Control loop не подтверждает dataplane, что event успешно применён к `App.sessions`. События не содержат engine generation; см. §9.6–9.9.
 
 ## 7. Диагностика и метрики: исправление ошибочной границы
 
