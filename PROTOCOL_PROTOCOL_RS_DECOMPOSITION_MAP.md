@@ -306,7 +306,7 @@ ControlEvent отправляются через один bounded mpsc sender ca
 
 Подтверждённые связи в текущем source snapshot:
 
-- `pad_tunconf` — простой форматирующий helper (`base.to_owned())), вызываемый при формировании TUNCONF; это не диагностический API и не самостоятельная подсистема.
+- `pad_tunconf` — простой форматирующий helper, возвращающий `base.to_owned()`, вызываемый при формировании TUNCONF; это не диагностический API и не самостоятельная подсистема.
 - DPI capture вызывается из входящего packet path и из успешных outbound send paths. `should_record_dpi` ограничивает выборку (control packets — с временным интервалом; обычный payload — 1 из 512 и тот же минимальный интервал) и в сборке без `diagnostics` всегда возвращает false. Включение `dpi_enabled` в engine также выполняется только при feature `diagnostics` и зависит от наличия broadcast receivers.
 - `record_dpi` независимо пытается записать кадр в `DPI_RING` через `try_write` и отправляет его в `DPI_BROADCAST` даже если запись в ring не удалась. Ring ограничен 100 кадрами; broadcast capacity — 64. Чтение ring выполняют TCP DPI server и web-panel endpoint `api_diagnostics_dpi`; web-panel также читает его длину для stats. Следовательно, DPI storage имеет как packet-path producer, так и внешние consumers, и его нельзя переносить только вместе с TCP listener.
 - `run_dpi_server` доступен только при feature `diagnostics`; слушает loopback `127.0.0.1:46003`. Web-panel DPI endpoint читает ring напрямую и является отдельным consumer.
