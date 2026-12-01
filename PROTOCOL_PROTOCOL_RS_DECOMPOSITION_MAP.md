@@ -126,43 +126,41 @@ Snapshots статические и живут дольше одного `Protoc
 
 | Строки | Содержимое | Примечание |
 |---|---|---|
-| 1–76 | Imports, константы и начальные настройки | Проверять зависимости каждого нового модуля |
-| 77–289 | DPI data, ring/broadcast, sampling, formatting, packet capture | Включает `pad_tunconf` — это протокольный helper, не самостоятельная диагностика |
-| 290–442 | DPI TCP listener/client и request/response helpers | Кандидат на diagnostics после проверки callers |
-| 443–505 | Thread/syscall frame types и broadcast | Диагностические типы |
-| 506–531 | Global IO/crypto/session/stream metrics и счётчик клиентов | Не переносить вслепую: engine обновляет эти значения |
+| 1–76 | Imports, константы и начальные настройки | Импорты и compile-time настройки |
+| 77–289 | DPI frame/ring/broadcast, sampling, форматирование и запись packet capture; `pad_tunconf` | `pad_tunconf` — протокольный helper, не самостоятельная диагностика; здесь же `epoch_snapshot_len` |
+| 290–442 | DPI TCP listener, client lifecycle и request/response helpers | Диагностический listener и его клиенты |
+| 443–505 | `ThreadCpuFrame`, `SyscallsFrame` и `SYSCALLS_BROADCAST` | Типы и канал syscall diagnostics; producer в проверенном scope не найден (см. §9.14) |
+| 506–531 | Global IO/crypto/session/stream metrics и счётчик syscall clients | Shared metrics; обновляются разными участками engine/control path |
 | 532–608 | Syscall diagnostics server/client lifecycle | Диагностический listener |
-| 609–669 | Password epoch primitives | Общий auth state, не диагностика |
-| 670–752 | Stream debug metrics/snapshot | Используются engine и внешним диагностическим потребителем |
-| 753–818 | Public `Session` | Используется в `App` |
-| 819–887 | Credential types and endpoint identity/helpers | Зависимости engine и credentials |
-| 888–1018 | RTP output state и replay protection | Внутренние dataplane primitives |
-| 1019–1234 | Hot debug/session representation и counter publication | Центральное dataplane state |
-| 1235–1399 | Decoded packet, stream inventory и repair round | Используются packet/stream handling |
-| 1401–1483 | `ProtocolCommand`, `ControlEvent` | `ProtocolCommand` — pub(crate); `ControlEvent` — private |
+| 609–669 | Password epoch primitives, `CredentialAccess` и `SessionEpochIdentity` | Общие auth/epoch-типы; не единый изолированный блок |
+| 670–752 | `StreamDebugMetrics` и `StreamDebugSnapshot` | API/хранилище debug metrics; включающий и внешний читающий потребитель в проверенном Rust scope не найден (см. §9.13) |
+| 753–887 | Public `Session`, `Credential`/`CredentialSet`, `EpochValue`, `EndpointKey` и endpoint/packet helpers | Несколько контрактов control plane и dataplane в одном диапазоне |
+| 888–1018 | RTP output state (`OutState`) и replay protection (`ReplayState`) | Внутренние dataplane primitives |
+| 1019–1234 | `HotDebug`, `HotSessionCold`, `HotSession` и counter publication | Центральное dataplane session state; часть debug-кода feature-gated |
+| 1235–1399 | Decoded packet/range helpers, reconnect action, stream identity/inventory и repair round | Используются packet/stream handling |
+| 1401–1483 | `ProtocolCommand` и `ControlEvent` | `ProtocolCommand` — pub(crate); `ControlEvent` — private |
 | 1484–1504 | `ProtocolRuntime` и shutdown | Публичный runtime contract |
-| 1505–1538 | Credential/epoch snapshots | Статическое состояние для engine factory |
-| 1540–1584 | `start`, `refresh_credentials` | Создание runtime и публикация credentials |
-| 1586–1638 | DNS/TUNCONF helpers и broadcast | `pad_tunconf` вызывается из этого блока |
-| 1639–1721 | Session/epoch drop, restart notice, memory compaction, command and DB locks | App/control-plane API |
+| 1505–1538 | Credential/epoch snapshots и `latest_engine_state` | Два независимых process-wide snapshot |
+| 1541–1584 | `start` и `refresh_credentials` | Runtime creation, engine factory и публикация credentials |
+| 1586–1638 | DNS/TUNCONF helpers и tunnel configuration broadcast | `effective_dns`, `broadcast_tunnel_configuration` |
+| 1639–1721 | Password/session drop, restart notice, memory compaction, command helper и DB locks | App/control-plane API |
 | 1722–1765 | `build_credentials` | DB → derived key cache → CredentialSet |
-| 1767–1834 | Engine state declarations | ProtocolEngine и связанные структуры |
-| 1835–2131 | Engine construction, gauges, compaction, session bookkeeping | Hot state lifecycle |
-| 2132–2551 | Unknown legacy endpoint, DTLS admission/handshake | Ingress/auth/crypto boundary |
-| 2552–2829 | Existing session, decrypt/replay/control parsing, uplink ingress | Hot packet path |
-| 2830–3048 | Tunnel activation, epoch update, downlink send and stream control | Route/worker lifecycle |
-| 3049–3195 | Stream reconcile, epoch sweep, TUN routing | Repair and downlink |
-| 3196–3530 | `DataplaneLogic` implementation | UDP/TUN/command/tick callbacks |
-| 3531–4020 | Time, AES/HMAC, RTP/SRTP, wrapping, parsers and classifiers | Wire/crypto helpers |
-| 4021–4037 | GETCONF reconnect helper tail / boundary | Перепроверять по функциям, не переносить по диапазону |
-| 4038–4211 | Control event loop and event dispatch | Control plane |
-| 4212–4341 | ControlWriter, payload dispatch, GETWORKERS | Control plane |
+| 1768–1834 | `ProtocolEngine` и вспомогательные engine-owned структуры | Объявления состояния engine |
+| 1835–2131 | Engine construction, gauges, compaction, session creation/removal и publication | Hot state lifecycle |
+| 2132–2551 | Unknown legacy endpoint, DTLS admission/handshake и flight handling | Ingress/auth/crypto boundary |
+| 2552–2829 | Existing-session decrypt/replay/control parsing и uplink ingress | Hot packet path |
+| 2830–3195 | Tunnel activation, epoch update, downlink send, stream control/reconcile, epoch sweep и TUN routing | Route/worker lifecycle |
+| 3196–3530 | `DataplaneLogic` implementation | UDP/TUN/command/tick callbacks и IO counter handling |
+| 3531–4020 | Time, AES/HMAC, RTP/SRTP, wrapping, parsers и classifiers | Wire/crypto helpers |
+| 4021–4037 | `getconf_reconnect_action_hot` | Helper находится на границе предыдущего блока; не переносить по диапазону без AST |
+| 4038–4211 | Control event loop и event dispatch | Control plane |
+| 4212–4341 | `ControlWriter`, payload dispatch и GETWORKERS | Control plane |
 | 4342–4566 | Credential/routing resolution, epoch locks, session purge/log helpers | Auth and lifecycle |
-| 4567–4644 | Public stale-password purge and replaced-worker cleanup | Внешний API только у первой функции |
+| 4567–4644 | Public stale-password purge и replaced-worker cleanup | Внешний API только у первой функции |
 | 4645–5108 | GETCONF authorization/admission/config response | Самый связный control flow |
-| 5109–5162 | Control tunnel setup and disconnect authorization helper | Control plane |
+| 5109–5162 | Control tunnel setup и disconnect authorization helper | Control plane |
 | 5163–5230 | Public disconnect handler | Control plane API |
-| 5231–5265 | Traffic flush | Maintenance |
+| 5231–5265 | Traffic flush | Maintenance/accounting |
 | 5266–5404 | Monotonic time, janitors, public/password session cleanup | Maintenance |
 | 5405–6280 | Unit tests | Весь остаток файла, включая конец |
 
