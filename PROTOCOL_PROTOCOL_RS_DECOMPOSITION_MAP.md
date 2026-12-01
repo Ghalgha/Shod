@@ -172,9 +172,9 @@ Snapshots статические и живут дольше одного `Protoc
 
 `main.rs → protocol::start → build_credentials → publish snapshots → dataplane::spawn(engine_factory)`.
 
-Factory читает `latest_engine_state()` при каждом создании `ProtocolEngine`. Одновременно `start()` запускает `control_loop` и сохраняет handle в `App.dataplane`.
+До `protocol::start` в `main.rs` запускаются отдельные Tokio tasks для `run_dpi_server` и `run_syscalls_server` (а также auto-restart loop). `start()` строит credentials, публикует начальные snapshots, создаёт dataplane через factory, сохраняющую `control_tx`, и только после успешного `App.dataplane.set()` запускает `control_loop`. Factory повторно читает `latest_engine_state()` при каждом создании `ProtocolEngine`.
 
-Внешний lifecycle подтверждён в `main.rs`: `protocol::start` вызывается при запуске сервера; затем отдельно запускаются `session_janitor` и `password_janitor`. На shutdown вызываются `flush_traffic` и `drop_all_sessions`. Полный порядок остановки процесса нужно сверять с конкретной веткой main.rs при изменении lifecycle.
+Внешний порядок `main.rs`: после `protocol::start` запускаются `session_janitor`, `password_janitor`, `password_epoch_sweeper`, CPU monitor и локальный proxy monitor. При shutdown сначала останавливается web task и вызывается `protocol_runtime.shutdown()`, затем выполняется proxy cleanup, `flush_traffic`, финальное сохранение DB и `drop_all_sessions`. Диагностические listener tasks и фоновые janitor/monitor tasks явно не отменяются отдельными handles в этом участке; их завершение связано с завершением Tokio runtime.
 
 ### 5.2. Входящий UDP
 
@@ -231,13 +231,13 @@ DTLS и legacy пути создают/обновляют hot/public session sta
 
 `on_tun → handle_tun_packet → RouteTable packet lookup → send_down_key → select route/endpoint → send_data_client → wrap_legacy_into`.
 
-Для больших пакетов используется `wire_protocol::fragment_packet`. Перед отправкой резервируется headroom для всех фрагментов; нельзя допустить частичную отправку пакета из-за недостатка окна.
+Пакеты длиной более 1280 байт разбиваются через `wire_protocol::fragment_packet`. До отправки вычисляется число фрагментов и проверяется per-client headroom; если окна недостаточно, отправка откладывается целиком без отправки первого фрагмента. После успешной проверки фрагменты отправляются последовательно, а downlink accounting обновляется только если отправлены все фрагменты.
 
 ### 5.7. Stream repair
 
 `on_tick → reconcile_streams → inventory rebuild → group by StreamIdentity(password, generation, salt) → missing workers → StreamRepairRound → send_stream_control`.
 
-Результат дополнительно публикуется как `ControlEvent::StreamRepair` для логирования. Полная identity нужна для изоляции клиентов/эпох. Тайминги grace/escalation/alive и TTL являются частью поведения протокола и должны быть подтверждены по текущим константам, а не переписаны вручную при переносе.
+Результат дополнительно публикуется через `control_tx.try_send(ControlEvent::StreamRepair)` для логирования; отказ отправки события игнорируется и не отменяет уже выполненную отправку repair payload. Полная identity — password + generation + salt — нужна для изоляции клиентов/эпох. Reconcile запускается не чаще раза в 3 s; repair grace — 30 s, escalation interval — 60 s, повтор ALIVE — дважды с интервалом 10 s, orphan repair round TTL — 60 s, inventory resync — 60 s. Эти тайминги и правила изменения sequence являются частью поведения протокола.
 
 ## 6. Командные и событийные контракты
 
