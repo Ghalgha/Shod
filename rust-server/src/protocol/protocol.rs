@@ -5327,6 +5327,8 @@ pub async fn password_janitor(app: Arc<App>) {
 mod tests {
     use super::*;
     use crate::model::PasswordEntry;
+    use rand::{rngs::SmallRng, Rng, SeedableRng};
+    use std::collections::HashSet;
 
     #[test]
     fn hot_tunnel_configuration_preserves_client_ip_and_replaces_dns() {
@@ -6222,4 +6224,110 @@ mod tests {
     async fn dns_fallback_identifies_yandex_immediately_without_network() {
         assert_eq!(FALLBACK_DNS, "77.88.8.8,77.88.8.1");
     }
+
+    struct ReplayReference {
+        initialized: bool,
+        highest_seq: u16,
+        highest_ext: i64,
+        seen: HashSet<i64>,
+    }
+
+    impl ReplayReference {
+        fn new() -> Self {
+            Self {
+                initialized: false,
+                highest_seq: 0,
+                highest_ext: 0,
+                seen: HashSet::new(),
+            }
+        }
+
+        fn accept(&mut self, seq: u16) -> bool {
+            const WINDOW: i64 = 16_384;
+
+            if !self.initialized {
+                self.initialized = true;
+                self.highest_seq = seq;
+                self.highest_ext = i64::from(seq);
+                self.seen.insert(self.highest_ext);
+                return true;
+            }
+
+            let forward = seq.wrapping_sub(self.highest_seq);
+            if forward != 0 && forward < 32_768 {
+                let next = self.highest_ext + i64::from(forward);
+
+                if i64::from(forward) >= WINDOW {
+                    self.seen.clear();
+                } else {
+                    for counter in (self.highest_ext + 1)..=next {
+                        self.seen.remove(&(counter - WINDOW));
+                    }
+                }
+
+                self.highest_seq = seq;
+                self.highest_ext = next;
+                self.seen.insert(next);
+                return true;
+            }
+
+            let behind = self.highest_seq.wrapping_sub(seq);
+            if i64::from(behind) >= WINDOW {
+                return false;
+            }
+
+            self.seen
+                .insert(self.highest_ext - i64::from(behind))
+        }
+    }
+
+    #[test]
+    fn replay_window_reuses_bitmap_slots_without_accepting_stale_sequences() {
+        let mut replay = ReplayState::new();
+
+        assert!(replay.accept(7));
+        assert!(replay.accept(16_391));
+        assert!(!replay.accept(7));
+        assert!(!replay.accept(16_391));
+        assert!(replay.accept(8));
+    }
+
+    #[test]
+    fn replay_window_matches_independent_reference_model() {
+        for case in 0..32u64 {
+            let mut rng = SmallRng::seed_from_u64(0x5EED_2026 ^ case);
+            let mut actual = ReplayState::new();
+            let mut reference = ReplayReference::new();
+            let mut history = Vec::with_capacity(4096);
+
+            for step in 0..4096 {
+                let seq = if !reference.initialized {
+                    rng.gen_range(0..=u16::MAX)
+                } else {
+                    match rng.gen_range(0..100) {
+                        0..=49 => reference
+                            .highest_seq
+                            .wrapping_add(rng.gen_range(1..=32767)),
+                        50..=69 => reference
+                            .highest_seq
+                            .wrapping_sub(rng.gen_range(0..=16383)),
+                        70..=79 => reference
+                            .highest_seq
+                            .wrapping_sub(rng.gen_range(16384..=32768)),
+                        80..=89 => history[rng.gen_range(0..history.len())],
+                        _ => rng.gen_range(0..=u16::MAX),
+                    }
+                };
+
+                assert_eq!(
+                    actual.accept(seq),
+                    reference.accept(seq),
+                    "case={case}, step={step}, seq={seq}"
+                );
+
+                history.push(seq);
+            }
+        }
+    }
+
 }
