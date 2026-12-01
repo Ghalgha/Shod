@@ -105,20 +105,20 @@ main.rs / App
 
 ### 3.2. Жизненный цикл ProtocolRuntime
 
-Подтверждённый код в строках 1484–1584:
+Подтверждённый код `protocol.rs` и `dataplane/dataplane.rs`:
 
-1. `start()` строит credentials из DB.
-2. Публикует credential snapshot и пустой epoch snapshot.
-3. Создаёт bounded control-event channel.
-4. Создаёт engine factory. При каждом вызове factory читает последние snapshots через `latest_engine_state()`.
-5. Вызывает `dataplane::spawn()`.
-6. Сохраняет dataplane handle в `App.dataplane`; повторная инициализация завершается ошибкой.
-7. Запускает `control_loop` в Tokio task.
-8. Возвращает `ProtocolRuntime`, содержащий dataplane runtime, control task и status receiver.
+1. `start()` сначала строит credentials из DB; если это не удаётся, runtime не запускается. Затем публикует credential snapshot и пустой epoch snapshot, создаёт bounded `ControlEvent` channel и engine factory.
+2. Engine factory при каждом вызове независимо читает последние credential/epoch snapshots через `latest_engine_state()` и создаёт новый `ProtocolEngine`. Это важно не только при первом запуске: та же factory используется при автоматическом перезапуске dataplane после сбоя.
+3. `dataplane::spawn()` создаёт отдельный поток `shod-dataplane` с Tokio `current_thread` runtime и ждёт startup handshake. Первый `run_dataplane()` сообщает об успешном старте только после успешного создания `TokioIo`; ошибка первого старта возвращается из `spawn()` и не проходит через цикл автоматического restart.
+4. После успешного старта `start()` получает status receiver, сохраняет handle в `App.dataplane` через `OnceLock::set()`, запускает `control_loop` отдельной Tokio task и возвращает `ProtocolRuntime`.
+5. Если `App.dataplane.set()` завершается ошибкой после успешного `spawn()`, локальный `DataplaneRuntime` выходит из области видимости. У `DataplaneRuntime` нет `Drop`, который останавливал бы поток; потеря `JoinHandle` отсоединяет поток. Это реальный failure-path повторной инициализации, хотя штатный путь предполагает один запуск.
+6. После первого успешного старта ошибка или panic dataplane приводит к повторному созданию `ProtocolEngine` через factory. Backoff начинается с 1 s, удваивается до 30 s; если предыдущая попытка проработала не менее 60 s, backoff сбрасывается к 1 s. Завершение по штатному shutdown не перезапускается. `status` watch receiver получает итоговое состояние потока при его окончательном выходе, а не каждое промежуточное состояние рестарта.
 
-`ProtocolRuntime::shutdown()` сначала abort-ит control task, ожидает его до 500 ms, затем вызывает shutdown dataplane runtime. Это фактический порядок завершения; менять его при декомпозиции нельзя без отдельного изменения и проверки lifecycle contract.
+`ProtocolRuntime::shutdown()` сначала abort-ит `control_task`, ожидает его не более 500 ms, игнорируя результат ожидания, затем вызывает `DataplaneRuntime::shutdown()`. Тот выставляет shutdown flag, отменяет cancellation token и пытается поставить `RuntimeCommand::Shutdown` в очередь; заполненная/закрытая очередь не превращает этот вызов в ошибку. Dataplane выходит из event loop по cancellation token/flag и выполняет ограниченный финальный flush UDP/TUN.
 
-Snapshots статические и живут дольше одного `ProtocolRuntime`. Engine factory получает их при создании экземпляра движка, поэтому перенос snapshots в обычное поле runtime изменит контракт пересоздания engine.
+`DataplaneRuntime::shutdown()` ждёт завершения потока не более 1 s. Если поток не завершился, пишет `[DATAPLANE] shutdown timed out`, но возвращает `Ok(())`; `JoinHandle` при этом отбрасывается, то есть поток остаётся detached. Ошибку panic/join он возвращает только если поток успел завершиться и `join()` вызван. Поэтому успешный `ProtocolRuntime::shutdown()` не гарантирует, что dataplane thread действительно завершился.
+
+Snapshots статические и живут дольше одного `ProtocolRuntime`. Engine factory получает их при каждом создании экземпляра движка, включая автоматические рестарты; перенос snapshots в обычное поле runtime изменит контракт восстановления.
 
 ## 4. Карта подсистем и точные диапазоны
 
