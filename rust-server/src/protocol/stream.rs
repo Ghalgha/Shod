@@ -1,4 +1,6 @@
-use super::{MAX_STREAM_WORKERS, MAX_STREAM_WORKERS_U16};
+use super::MAX_STREAM_WORKERS;
+#[cfg(test)]
+use super::MAX_STREAM_WORKERS_U16;
 
 pub(super) const STREAM_REPAIR_PREFIX: &[u8] = b"\xffShod_STREAM_REPAIR_V1";
 pub(super) const STREAM_ALIVE_PREFIX: &[u8] = b"\xffShod_STREAM_ALIVE_V1";
