@@ -1,12 +1,20 @@
 # Проверенная карта зависимостей и декомпозиции protocol.rs
 
-> Статус: аналитический документ. `ReplayState` и `PasswordEpochState`/`PasswordEpochSlot` выделены в отдельные модули; связанные unit tests перенесены. Остальные части `protocol.rs` ещё не декомпозированы. Этот документ не разрешает дальнейшие изменения кода.
+> Статус: аналитический документ. `ReplayState` и `PasswordEpochState`/`PasswordEpochSlot` выделены и проверены CI. Diagnostics частично извлечён в отдельные модули, но текущая версия не прошла CI №1031 и не считается завершённой. Восстановленная карта зависимостей Diagnostics приведена в §12.6. Этот документ не разрешает изменения исходного кода.
 >
 > Проверенная ветка: `migration/phase-1-foundation`.
-> Проверенный `rust-server/src/protocol/protocol.rs`: blob SHA `e20a1bb0626d3b81823144c3b1b21eaba0ae0d9e`, 5 985 строк.
+> Проверенный текущий `rust-server/src/protocol/protocol.rs` на HEAD `6a68a1a5abeae0138223d68b8c5d2d237a57cb7f`: blob SHA `4c283b7f0737e153aac276ea8dffbbf9dbebe757`, 5 473 строки. Исторический snapshot PasswordEpoch приведён в §12.4.
 > Проверенный `rust-server/src/protocol/replay.rs`: blob SHA `baccdcc7f2fb2c39558db24b77c1d6455d2ef9c4`, 284 строки. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в этом модуле.
 > Проверенный `rust-server/src/protocol/password_epoch.rs`: blob SHA `8dd5d051f626e5d011493ea7aa13f3f6fcf691a9`, 159 строк. Здесь находятся `PasswordEpochDecision`, `PasswordEpochSlot`, `PasswordEpochState` и четыре связанных unit tests.
 > Проверенный `rust-server/src/main.rs`: blob SHA `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, 1 775 строк.
+> Текущие файлы извлечённого Diagnostics/metrics на том же HEAD:
+> - `rust-server/src/protocol/diagnostics/mod.rs`: `6230c8a0d7ed3a7ca89a9db8325682c0c8dc7ddf`, 12 строк.
+> - `rust-server/src/protocol/diagnostics/common.rs`: `cfaf30188c335c943821fb5aeb0f6f442fa1c80a`, 64 строки.
+> - `rust-server/src/protocol/diagnostics/dpi.rs`: `0081ec20a1329b47a4b69c859b0bc28fecdcec82`, 317 строк.
+> - `rust-server/src/protocol/diagnostics/syscalls.rs`: `a43151b9412a808ba5414347321c42f99e23db34`, 151 строка.
+> - `rust-server/src/protocol/metrics.rs`: `b78dbedeb0b96e0a39c5eb49161bb2b941b862ca`, 36 строк.
+> - Внешний потребитель метрик/DPI: `rust-server/src/web_panel/monitoring.rs`: `7afef16ee91c331f1eb184a173dedd8222d19324`, 387 строк.
+> - `rust-server/src/main.rs` запускает оба listener и использует `DpiFrame`; SHA указан выше.
 > Проверенные внешние зависимости ядра:
 > - `rust-server/src/dataplane/dataplane.rs`: `4a058710c07a2f41ca1a6ee8a0fc415279a1efdb`, 500 строк.
 > - `rust-server/src/tun/tun_device.rs`: `35989a79f1dfe2476a897f5045f1a63535269c69`, 919 строк.
@@ -1102,7 +1110,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 1. **ReplayState → protocol/replay.rs — полностью выполнено.** Реализация, восемь replay-specific unit tests и helper `ReplayReference` перенесены; CI прошёл. Подробности и оставшиеся characterization-вопросы — §12.3 и §12.4.
 2. **PasswordEpochState/PasswordEpochSlot → `protocol/password_epoch.rs` — полностью выполнено.** Перенесены типы, `PasswordEpochDecision` и четыре связанных unit tests; публичные пути типов сохранены через re-export. `lock_password_epoch` и helpers, зависящие от App/DB, остались в родительском control plane. Engine-owned `EpochValue` не объединялся с control-plane epochs. CI после исправления неиспользуемого импорта и rustfmt прошёл успешно.
-3. **Diagnostics.** Разделить listeners, wire frame types, metrics и TUNCONF helpers по фактическому ownership. Не перемещать старый диапазон 77–608 одним блоком. До отдельного изменения функциональности сохранить установленный факт: в проверенном scope consumer SYSCALLS_BROADCAST найден, publisher не найден.
+3. **Diagnostics — перенос начат, но не завершён.** Код уже разделён на `diagnostics/{common,dpi,syscalls}.rs` и `metrics.rs` (commit `d8f0153` с последующими исправлениями). CI №1031 падает на Clippy: удалены test-only импорты из `protocol.rs`, а re-export из `diagnostics/mod.rs` остаётся неиспользуемым в обычной сборке. Полная карта фактических связей и корректная схема `#[cfg(test)]` зафиксированы в §12.6. До исправления и успешного CI этап не считать завершённым. TUNCONF helpers не переносились; `pad_tunconf` остаётся в родителе. В проверенном всём `rust-server/src` найден consumer `SYSCALLS_BROADCAST`, но не найден publisher.
 4. **Stream inventory/repair.** Выделять чистые типы/алгоритмы отдельно от orchestration, которая изменяет HotSession, RouteTable и отправляет ControlEvent/ProtocolCommand. Сохранить identity key password + generation + salt, cadence, retry/expiry и queue failure semantics.
 5. **Control-plane handlers.** Разделять GETCONF, GETWORKERS и DISCONNECT только после фиксации их sequence diagrams, lock order, DB scopes, credentials semantics и enqueue failure paths. Не менять auth policy или транзакционность.
 6. **Session/CredentialSet lifecycle.** Поздний этап из-за связи public Session, HotSession/HotSessionCold, DB, derived key cache, snapshots, janitors и accounting. Сохранить публичные пути и раздельное владение control/dataplane.
@@ -1169,7 +1177,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 - завершённый перенос replay-specific tests;
 - границы ownership, runtime, queues, shutdown и известные integration gaps.
 
-Два этапа декомпозиции завершены: ReplayState и PasswordEpochState/PasswordEpochSlot выделены вместе со связанными unit tests; CI после каждого этапа прошёл успешно. Известное ограничение 16-битного sequence без ROC/extended packet index, описанное в §9.3, не изменялось. Следующий этап — Diagnostics; изменения исходного кода требуют отдельного разрешения пользователя.
+Два этапа декомпозиции завершены: ReplayState и PasswordEpochState/PasswordEpochSlot выделены вместе со связанными unit tests; CI после каждого этапа прошёл успешно. Известное ограничение 16-битного sequence без ROC/extended packet index, описанное в §9.3, не изменялось. Этап Diagnostics уже частично реализован, но CI №1031 не прошёл; до исправления связей из §12.6 и успешного CI к следующему этапу переходить нельзя.
 
 Ограничения остаются обязательными:
 1. Не менять код, тесты, workflow или поведение без отдельного разрешения пользователя.
@@ -1178,3 +1186,134 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 4. Если фактический source SHA отличается от manifest, повторно проверить соответствующую часть документа до применения инструкции.
 
 В этом документальном изменении исходный код, тесты и workflow не изменялись. CI не запускался.
+
+
+### 12.6. Diagnostics — восстановленная карта зависимостей
+
+**Зафиксированный HEAD:** `6a68a1a5abeae0138223d68b8c5d2d237a57cb7f` (`migration/phase-1-foundation`). Все ссылки и выводы ниже сверены с этим snapshot. Это карта текущего кода, а не утверждение о завершённости переноса.
+
+#### 12.6.1. Граф модулей и границы владения
+
+```text
+protocol.rs
+  ├─ diagnostics/mod.rs
+  │    ├─ common.rs
+  │    │    ├─ read_diagnostic_request
+  │    │    └─ write_diagnostic_line
+  │    ├─ dpi.rs
+  │    │    ├─ DPI_RING / DPI_BROADCAST
+  │    │    ├─ DpiFrame / record_dpi / record_packet_dpi
+  │    │    ├─ should_record_dpi
+  │    │    └─ run_dpi_server
+  │    └─ syscalls.rs
+  │         ├─ SyscallsFrame / ThreadCpuFrame
+  │         ├─ SYSCALLS_BROADCAST
+  │         └─ run_syscalls_server
+  └─ metrics.rs
+       ├─ GLOBAL_IO_COUNTERS
+       ├─ CRYPTO_OPS_COUNTER / record_crypto_op
+       ├─ session / epoch / stream gauges
+       └─ SYSCALLS_CLIENTS
+
+Внешние потребители:
+  main.rs
+    ├─ запускает run_dpi_server и run_syscalls_server
+    └─ читает DpiFrame из TCP listener 127.0.0.1:46003
+  web_panel/monitoring.rs
+    ├─ читает GLOBAL_IO_COUNTERS и gauges
+    ├─ читает DPI_RING / DpiFrame
+    └─ вызывает dpi_ring_len и epoch_snapshot_len
+
+ProtocolEngine в protocol.rs:
+  ├─ пишет DPI frames
+  ├─ проверяет DPI_BROADCAST.receiver_count()
+  ├─ читает SYSCALLS_CLIENTS
+  ├─ записывает GLOBAL_IO_COUNTERS
+  ├─ обновляет session/epoch/stream gauges
+  └─ вызывает record_crypto_op
+```
+
+`dataplane.rs` непосредственно не импортирует Diagnostics или `metrics.rs`. Он вызывает методы `DataplaneLogic`; фактические записи метрик и DPI выполняет реализация `ProtocolEngine` в `protocol.rs`. `web_panel.rs` делегирует соответствующие HTTP handlers в `web_panel/monitoring.rs`; прямых ссылок на диагностические символы в остальных проверенных Rust-файлах не найдено.
+
+#### 12.6.2. Общие диагностические helpers
+
+| Символ | Определение / видимость | Производственные callers | Тестовые callers | Требование к переносу |
+|---|---|---|---|---|
+| `DIAGNOSTIC_CLIENT_LIMIT` | `diagnostics/common.rs`, `pub(super)`, значение 8 | `dpi.rs::run_dpi_server`, `syscalls.rs::run_syscalls_server` | Нет | Оставить внутренним для diagnostics |
+| `DIAGNOSTIC_HANDSHAKE_TIMEOUT` | `common.rs`, `pub(super)`, 3 s | Оба listener используют timeout чтения первой строки | Нет | Оставить внутренним |
+| `DIAGNOSTIC_WRITE_TIMEOUT` | `common.rs`, `pub(super)`, 5 s | `write_diagnostic_line` | Нет | Оставить внутренним |
+| `DIAGNOSTIC_LEASE` | `common.rs`, `pub(super)`, 5 min | Оба streaming listener продлевают lease при чтении от клиента | Нет | Оставить внутренним |
+| `write_diagnostic_line` | `common.rs`, `pub(super)` | `dpi.rs::serve_dpi_client`, `syscalls.rs::serve_syscalls_client` | Нет | Общий helper, переносить вместе с обоими listener |
+| `DIAGNOSTIC_REQUEST_MAX_BYTES` | `common.rs`, `pub(in crate::protocol)`, 128 | Прямого production caller в родителе нет; используется reader через размер буфера | Единственный caller — тест `diagnostic_request_reader_accepts_128_bytes_and_rejects_more` в `protocol.rs` (строки 4908–4938) | Re-export в `diagnostics/mod.rs` и импорт в `protocol.rs` нужны только при `cfg(test)` |
+| `read_diagnostic_request` | `common.rs`, `pub(in crate::protocol)` | `dpi.rs::serve_dpi_client`, `syscalls.rs::serve_syscalls_client` | Тот же тест в `protocol.rs` | Production доступ нужен дочерним модулям; доступ из родителя нужен только тесту |
+
+Тест `diagnostic_request_reader_accepts_128_bytes_and_rejects_more` проверяет границу 128 байт и отказ при 129 байтах. Он находится в тестовом модуле родителя, а не в `common.rs`; поэтому его зависимость переживает перенос реализации и должна быть отражена отдельно. Других обращений из тестов `protocol.rs` к символам извлечённых Diagnostics/metrics в проверенном файле не найдено.
+
+**Точная причина CI №1031:** в `diagnostics/mod.rs` строка 5 экспортирует оба test-only имени через `pub(super) use common::{...}`. В обычной сборке родительский модуль их не использует, поэтому Clippy с `-D warnings` сообщает `unused imports`. Одновременно тест в `protocol.rs` обращается к обоим именам без локального импорта; после удаления родительского импорта тестовая цель получает четыре `E0425`. CI выполнил `cargo fmt --check` успешно; `cargo clippy --locked --target x86_64-unknown-linux-gnu --all-targets -- -D warnings` завершился ошибкой; шаг `cargo test` был пропущен. Сборки Linux arm64/amd64/armv7, Android и deployment shell syntax прошли.
+
+**Требуемая схема видимости для исправления, ещё не применённая:** пометить re-export этих двух имён из `diagnostics/mod.rs` как `#[cfg(test)] pub(super) use ...`, а импорт в `protocol.rs` оформить отдельным `#[cfg(test)] use diagnostics::{...};`. Саму функцию `read_diagnostic_request` нельзя сделать test-only: она используется обоими production listener. Ограничение видимости исходных элементов в `common.rs` должно остаться достаточным для дочерних модулей и тестов родителя. Это описание ожидаемой структуры, не утверждение, что код уже исправлен или проверен.
+
+#### 12.6.3. DPI: типы, состояние, producer и consumers
+
+| Символ | Владелец и callers | Контракт / зависимость |
+|---|---|---|
+| `DpiFrame` | Определён в `dpi.rs`; сериализуется/десериализуется через Serde. Используется `main.rs` при чтении TCP-потока и `web_panel/monitoring.rs` для JSON API | Поля включают timestamp, direction, endpoints, protocol, payload type, sequence, lengths, password, generation, salt, detail и hex preview. Это wire/data contract двух потребителей; не менять поля/serde без отдельного согласования |
+| `DPI_RING` | Определён в `dpi.rs`; запись через `record_dpi`; чтение в `serve_dpi_client` и `web_panel/monitoring.rs::api_diagnostics_dpi` | `RwLock<VecDeque<DpiFrame>>`, ёмкость 100; при заполнении удаляется старейший кадр. Запись/чтение в отдельных путях используют `try_write`/`try_read`, поэтому contention может приводить к потере записи или пустому snapshot |
+| `DPI_BROADCAST` | Определён в `dpi.rs`; sender вызывается `record_dpi`; receiver count проверяется `ProtocolEngine::on_tick`; подписка выполняется `serve_dpi_client` | Tokio broadcast capacity 64; медленный клиент может получить `Lagged`, который listener пропускает |
+| `record_dpi` | Внутренний producer: запись в ring и отправка в broadcast | Broadcast send выполняется независимо от результата `try_write` кольца |
+| `record_packet_dpi` | Вызывается из `protocol.rs` на inbound/outbound packet paths (в частности, строки 1652, 2023, 3096, 3150) | Создаёт `DpiFrame`; использует `is_dpi_control`, `display_control_payload`, `hex_and_ascii_dump` |
+| `should_record_dpi` | Определён в `dpi.rs`, импортируется в `protocol.rs` как приватная зависимость | Имеет две реализации: с feature `diagnostics` и без неё. При включённой feature контролирует sampling и интервал; без feature всегда возвращает false |
+| `hex_and_ascii_dump` | Внутренний caller — `record_packet_dpi`; также re-export-ится через `protocol.rs` | Не обнаружен внешний caller в других Rust-файлах |
+| `dpi_ring_len` | Вызывается `web_panel/monitoring.rs` для stats/API | Возвращает текущую длину ring |
+| `run_dpi_server` | Запускается отдельной Tokio task из `main.rs` | TCP loopback `127.0.0.1:46003`; при отключённой feature сразу возвращает `Ok(())`; поддерживает `GET_DPI:n` snapshot и streaming; лимит 8 клиентов, handshake 3 s, lease 5 min, write timeout 5 s |
+| `is_dpi_control`, `display_control_payload`, `serve_dpi_client` | Приватные функции `dpi.rs`; внешних callers нет | `is_dpi_control` использует родительскую константу `PANEL_RESTART_NOTICE`; это реальная cross-module зависимость, её нельзя терять при переносе |
+
+`ProtocolEngine::on_tick` обновляет `dpi_enabled` из `DPI_BROADCAST.receiver_count() != 0` только в ветке `#[cfg(feature = "diagnostics")]`; без feature флаг принудительно false. Sampling вызывается в нескольких inbound/outbound путях. Listener и frame schema не принадлежат dataplane runtime, хотя producer вызывается из него.
+
+#### 12.6.4. Syscalls: schema, listener и неподтверждённый producer
+
+| Символ | Владелец и callers | Контракт / зависимость |
+|---|---|---|
+| `ThreadCpuFrame` | Тип в `syscalls.rs`; используется как элемент `SyscallsFrame.threads` | Serde schema; production constructor в проверенном Rust scope не найден |
+| `SyscallsFrame` | Тип в `syscalls.rs`; сериализуется в `serve_syscalls_client` | Содержит CPU/thread, UDP/TUN, syscall, crypto и session counters; production producer не найден |
+| `SYSCALLS_BROADCAST` | Создаётся в `syscalls.rs` с capacity 16; receiver создаётся в `serve_syscalls_client` | Поиск по всем `rust-server/src/**/*.rs` на зафиксированном HEAD не обнаружил `send()`, `send_replace()` или другого publisher. Наличие receiver не доказывает, что кадры публикуются |
+| `run_syscalls_server` | Запускается из `main.rs` отдельной Tokio task | Listener на `127.0.0.1:46004`; аргумент `Arc<App>` передаётся, но параметр называется `_app` и внутри не используется. В отличие от DPI listener, bind выполняется до проверки `cfg!(feature = "diagnostics")`; проверка feature находится после handshake |
+| `SyscallsClient` / `SYSCALLS_CLIENTS` | RAII guard в `syscalls.rs` увеличивает atomic после handshake и feature check, Drop уменьшает | `ProtocolEngine::on_tick` читает счётчик для `syscalls_enabled` и `io_metrics_enabled` под feature `diagnostics`; без feature оба флага false |
+
+Проверенный scope для отсутствующего producer включал весь `rust-server/src`, в том числе `protocol.rs`, `dataplane.rs`, `transport/tokio_io.rs`, `main.rs` и все остальные Rust-модули. Следовательно, на этом snapshot producer не подтверждён. Не добавлять предполагаемый producer и не менять семантику потока в рамках структурного переноса.
+
+#### 12.6.5. Metrics: полный caller map
+
+| Символ | Writes / updates | Reads / consumers | Семантика |
+|---|---|---|---|
+| `GLOBAL_IO_COUNTERS` | `ProtocolEngine::on_io_counters` записывает целиком последний `IoCounters` snapshot | `web_panel/monitoring.rs::stats` копирует snapshot | Не отдельные atomics; общий `RwLock<IoCounters>` |
+| `CRYPTO_OPS_COUNTER` | `record_crypto_op` вызывается из `protocol.rs` в двух местах (строки 3021, 3268); increment только при feature `diagnostics` и enabled flag | В проверенном Rust scope reader не найден | Счётчик операций, не gauge; объявление имеет `allow(dead_code)` |
+| `ACTIVE_SESSIONS_GAUGE` | `ProtocolEngine::session_added` / `session_removed` | `web_panel/monitoring.rs::stats` | Текущее число HotSession, add/sub |
+| `HOT_SESSION_CAPACITY_GAUGE` | `publish_session_gauges` использует `fetch_max` | `web_panel/monitoring.rs::stats` | High-water mark capacity, не текущая capacity |
+| `ENGINE_EPOCHS_GAUGE` | `publish_memory_gauges` записывает `self.epochs.len()` | `epoch_snapshot_len`, затем monitoring stats | Текущая длина dataplane epoch map на момент публикации |
+| `STREAM_REPAIRS_GAUGE` | `publish_memory_gauges` записывает `self.stream_repairs.len()` | Monitoring stats | Текущая длина repair map на момент публикации |
+| `STREAM_INVENTORY_GAUGE` | `publish_memory_gauges` записывает `self.stream_inventory.len()` | Monitoring stats | Текущая длина inventory map на момент публикации |
+| `SYSCALLS_CLIENTS` | `SyscallsClient::new` / `Drop` в `syscalls.rs` | `ProtocolEngine::on_tick` | Число активных syscalls-клиентов; управляет включением syscall/io diagnostics |
+
+Все эти globals определены в `metrics.rs`, но их владельцем по смыслу не является единый metrics collector: dataplane engine обновляет engine-owned значения, syscalls listener управляет своим client count, а web panel читает агрегированные значения. `epoch_snapshot_len` — helper чтения `ENGINE_EPOCHS_GAUGE`, а не независимый счётчик. Для переноса необходимо сохранять точные точки публикации и порядок обновления, а не переносить все вызовы вместе с объявлениями.
+
+#### 12.6.6. Родительские зависимости, которые не принадлежат Diagnostics
+
+- `PANEL_RESTART_NOTICE` определён в `protocol.rs` и читается дочерним `dpi.rs`; он относится к control protocol и остаётся в родителе.
+- `pad_tunconf` определён в `protocol.rs`; в извлечённые файлы не переносился. Сам факт распознавания префикса `TUNCONF:` в DPI-фильтре не означает, что parser/handler TUNCONF принадлежит diagnostics.
+- `App` нужен в сигнатуре `run_syscalls_server(Arc<App>)`, но текущая реализация не использует переданный объект. Не удалять параметр или менять startup call site без отдельного решения по API.
+- `IoCounters` импортируется `metrics.rs` как тип snapshot; сам transport producer остаётся в `tokio_io.rs`, dataplane передаёт snapshot через `DataplaneLogic::on_io_counters`, а `ProtocolEngine` публикует его в `GLOBAL_IO_COUNTERS`.
+- `DPI_RING`, `DPI_BROADCAST`, frame types и metrics re-export-ятся из `protocol.rs`, чтобы сохранить фактические пути, используемые `main.rs` и `web_panel/monitoring.rs`. Не удалять re-export по одному лишь отсутствию локального использования в родителе.
+
+#### 12.6.7. Контрольный список перед следующим изменением
+
+1. Сохранить указанную карту как baseline для текущего HEAD; после любого следующего commit сверить все SHA и заново проверить callers.
+2. Исправить только test-only visibility/import chain для `DIAGNOSTIC_REQUEST_MAX_BYTES` и `read_diagnostic_request`; не менять reader, лимит 128 байт, wire protocol или listener behavior.
+3. Перед переносом/исправлением сверить production callers и test-only callers по таблицам выше. Для каждого re-export определить реального потребителя; не удалять символы, используемые через `protocol::...` в `main.rs` и web panel.
+4. Отдельно решить, следует ли переместить `diagnostic_request_reader_accepts_128_bytes_and_rejects_more` в `common.rs` вместе с реализацией. Это тест helper-а, не интеграционный тест ProtocolEngine; перенос теста может устранить parent test-only dependency, но не обязателен для исправления текущей ошибки.
+5. Не считать `SYSCALLS_BROADCAST` рабочим producer/consumer pipeline, пока producer не найден и не подтверждён тестом; это существующий gap, не повод добавлять producer в рамках механического переноса.
+6. Не перемещать `PANEL_RESTART_NOTICE`, `pad_tunconf`, control handlers, `IoCounters` producer или dataplane runtime вместе с Diagnostics без отдельной карты их владельцев.
+7. Проверить normal и test compilation через точные CI команды; `cargo clippy --all-targets` должен проходить с `-D warnings`, а затем должны выполниться tests. Не запускать CI вручную.
+8. Этап Diagnostics остаётся незавершённым до исправления и успешного CI, подтверждённого пользователем. После следующего push остановиться и ждать результата CI пользователя.
+
+Восстановление карты в §12.6 изменяет только документацию. Исходный код, тесты и workflow не изменялись.
