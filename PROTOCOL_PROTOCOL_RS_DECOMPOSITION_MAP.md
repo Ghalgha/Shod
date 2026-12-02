@@ -3,7 +3,8 @@
 > Статус: аналитический документ. Исходный код не изменён. Декомпозиция не выполнена и этим документом не разрешена.
 >
 > Проверенная ветка: `migration/phase-1-foundation`.
-> Проверенный `protocol.rs`: blob SHA `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8`, 6 280 строк.
+> Проверенный `protocol.rs`: blob SHA `7efeb54a7706e57e3a8b612eb77a33c03014483d`, 6 334 строки.
+> Проверенный `protocol/replay.rs`: blob SHA `e0306a82cf39197c5cdfc41a2c15fe50e53c2e45`, 81 строка. Реализация `ReplayState` уже вынесена из `protocol.rs`; связанные unit tests пока остаются в тестовом модуле родительского файла.
 > Проверенный `main.rs`: blob SHA `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, 1 775 строк.
 > Проверенные внешние зависимости ядра:
 > - `dataplane/dataplane.rs`: `4a058710c07a2f41ca1a6ee8a0fc415279a1efdb`, 500 строк.
@@ -135,36 +136,37 @@ Snapshots статические и живут дольше одного `Protoc
 | 609–669 | Password epoch primitives, `CredentialAccess` и `SessionEpochIdentity` | Общие auth/epoch-типы; не единый изолированный блок |
 | 670–752 | `StreamDebugMetrics` и `StreamDebugSnapshot` | API/хранилище debug metrics; включающий и внешний читающий потребитель в проверенном Rust scope не найден (см. §9.13) |
 | 753–887 | Public `Session`, `Credential`/`CredentialSet`, `EpochValue`, `EndpointKey` и endpoint/packet helpers | Несколько контрактов control plane и dataplane в одном диапазоне |
-| 888–1018 | RTP output state (`OutState`) и replay protection (`ReplayState`) | Внутренние dataplane primitives |
-| 1019–1234 | `HotDebug`, `HotSessionCold`, `HotSession` и counter publication | Центральное dataplane session state; часть debug-кода feature-gated |
-| 1235–1399 | Decoded packet/range helpers, reconnect action, stream identity/inventory и repair round | Используются packet/stream handling |
-| 1401–1483 | `ProtocolCommand` и `ControlEvent` | `ProtocolCommand` — pub(crate); `ControlEvent` — private |
-| 1484–1504 | `ProtocolRuntime` и shutdown | Публичный runtime contract |
-| 1505–1538 | Credential/epoch snapshots и `latest_engine_state` | Два независимых process-wide snapshot |
-| 1541–1584 | `start` и `refresh_credentials` | Runtime creation, engine factory и публикация credentials |
-| 1586–1638 | DNS/TUNCONF helpers и tunnel configuration broadcast | `effective_dns`, `broadcast_tunnel_configuration` |
-| 1639–1721 | Password/session drop, restart notice, memory compaction, command helper и DB locks | App/control-plane API |
-| 1722–1765 | `build_credentials` | DB → derived key cache → CredentialSet |
-| 1768–1834 | `ProtocolEngine` и вспомогательные engine-owned структуры | Объявления состояния engine |
-| 1835–2131 | Engine construction, gauges, compaction, session creation/removal и publication | Hot state lifecycle |
-| 2132–2551 | Unknown legacy endpoint, DTLS admission/handshake и flight handling | Ingress/auth/crypto boundary |
-| 2552–2829 | Existing-session decrypt/replay/control parsing и uplink ingress | Hot packet path |
-| 2830–3195 | Tunnel activation, epoch update, downlink send, stream control/reconcile, epoch sweep и TUN routing | Route/worker lifecycle |
-| 3196–3530 | `DataplaneLogic` implementation | UDP/TUN/command/tick callbacks и IO counter handling |
-| 3531–4020 | Time, AES/HMAC, RTP/SRTP, wrapping, parsers и classifiers | Wire/crypto helpers |
-| 4021–4037 | `getconf_reconnect_action_hot` | Helper находится на границе предыдущего блока; не переносить по диапазону без AST |
-| 4038–4211 | Control event loop и event dispatch | Control plane |
-| 4212–4341 | `ControlWriter`, payload dispatch и GETWORKERS | Control plane |
-| 4342–4566 | Credential/routing resolution, epoch locks, session purge/log helpers | Auth and lifecycle |
-| 4567–4644 | Public stale-password purge и replaced-worker cleanup | Внешний API только у первой функции |
-| 4645–5108 | GETCONF authorization/admission/config response | Самый связный control flow |
-| 5109–5162 | Control tunnel setup и disconnect authorization helper | Control plane |
-| 5163–5230 | Public disconnect handler | Control plane API |
-| 5231–5265 | Traffic flush | Maintenance/accounting |
-| 5266–5404 | Monotonic time, janitors, public/password session cleanup | Maintenance |
-| 5405–6280 | Unit tests | Весь остаток файла, включая конец |
+| 888–937 | RTP output state (`OutState`) | Внутренние dataplane primitives |
+| 938–939 | Объявление `mod replay` и re-export `ReplayState` | Реализация находится в отдельном `protocol/replay.rs` |
+| 940–941 | Разделитель модулей | — |
+| 942–1156 | `HotDebug`, `HotSessionCold`, `HotSession` и counter publication | Центральное dataplane session state; часть debug-кода feature-gated |
+| 1157–1322 | Decoded packet/range helpers, reconnect action, stream identity/inventory и repair round | Используются packet/stream handling |
+| 1323–1405 | `ProtocolCommand` и `ControlEvent` | `ProtocolCommand` — pub(crate); `ControlEvent` — private |
+| 1406–1431 | `ProtocolRuntime` и shutdown | Публичный runtime contract |
+| 1432–1461 | Credential/epoch snapshots и `latest_engine_state` | Два независимых process-wide snapshot |
+| 1462–1509 | `start` и `refresh_credentials` | Runtime creation, engine factory и публикация credentials |
+| 1510–1560 | DNS/TUNCONF helpers и tunnel configuration broadcast | `effective_dns`, `broadcast_tunnel_configuration` |
+| 1561–1643 | Password/session drop, restart notice, memory compaction, command helper и DB locks | App/control-plane API |
+| 1644–1688 | `build_credentials` | DB → derived key cache → CredentialSet |
+| 1689–1756 | `ProtocolEngine` и вспомогательные engine-owned структуры | Объявления состояния engine |
+| 1757–2053 | Engine construction, gauges, compaction, session creation/removal и publication | Hot state lifecycle |
+| 2054–2473 | Unknown legacy endpoint, DTLS admission/handshake и flight handling | Ingress/auth/crypto boundary |
+| 2474–2751 | Existing-session decrypt/replay/control parsing и uplink ingress | Hot packet path |
+| 2752–3117 | Tunnel activation, epoch update, downlink send, stream control/reconcile, epoch sweep и TUN routing | Route/worker lifecycle |
+| 3118–3452 | `DataplaneLogic` implementation | UDP/TUN/command/tick callbacks и IO counter handling |
+| 3453–3941 | Time, AES/HMAC, RTP/SRTP, wrapping, parsers и classifiers | Wire/crypto helpers |
+| 3942–3959 | `getconf_reconnect_action_hot` | Helper находится на границе предыдущего блока; не переносить по диапазону без AST |
+| 3960–4184 | Control event loop и event dispatch | Control plane |
+| 4185–4263 | GETWORKERS | Control plane |
+| 4264–4566 | Credential/routing resolution, epoch locks, session purge/log helpers | Auth and lifecycle |
+| 4567–5030 | GETCONF authorization/admission/config response | Самый связный control flow |
+| 5031–5084 | Control tunnel setup и disconnect authorization helper | Control plane |
+| 5085–5152 | Public disconnect handler | Control plane API |
+| 5153–5187 | Traffic flush | Maintenance/accounting |
+| 5188–5325 | Monotonic time, janitors, public/password session cleanup | Maintenance |
+| 5326–6334 | Unit tests | Весь остаток файла, включая конец |
 
-Примечание: границы 4021–4037 и некоторые соседние строки могут содержать продолжение функций предыдущего/следующего раздела. Разделение выполнять по AST/символам, не по срезам строк.
+Примечание: границы 3942–3959 и некоторые соседние строки могут содержать продолжение функций предыдущего/следующего раздела. Разделение выполнять по AST/символам, не по срезам строк.
 
 ## 5. Call graph основных сценариев
 
@@ -351,7 +353,7 @@ ControlEvent отправляются через один bounded mpsc sender ca
 
 Видимость символа и наличие внешнего caller — разные факты. Подтверждённые обращения в `main.rs`:
 
-Повторная точечная сверка §9.15 и §9.18 выполнена на текущем source snapshot ветки `migration/phase-1-foundation` (tree commit `8bff6248f5b82ee53a5f9f11680965e381fb5139`): `protocol.rs` blob `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8`, `main.rs` blob `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, `rust-client/src/protocol/protocol.rs` blob `4b50656fa6f9b18b0ccf13250b61602a4b3d78dd`. Полный поиск callers, описанный ниже в §9.1, относится к указанному там историческому commit; его нельзя считать заново выполненным для всего текущего дерева только на основании этой точечной проверки.
+Ранее указанная точечная сверка §9.15 и §9.18 была выполнена на tree commit `8bff6248f5b82ee53a5f9f11680965e381fb5139` и относится к историческому snapshot: `protocol.rs` blob `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8`, `main.rs` blob `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, `rust-client/src/protocol/protocol.rs` blob `4b50656fa6f9b18b0ccf13250b61602a4b3d78dd`. В текущем snapshot `protocol.rs` уже имеет SHA `7efeb54a7706e57e3a8b612eb77a33c03014483d`; полное повторное сканирование callers всего дерева в рамках этой проверки не выполнялось. Поэтому отрицательные результаты исторического поиска не следует выдавать за актуальный полный поиск.
 
 | Символ | Внешнее использование |
 |---|---|
@@ -410,11 +412,11 @@ ControlEvent отправляются через один bounded mpsc sender ca
 
 ### Внутренние и engine-side связи, важные для внешнего API
 
-- `record_packet_dpi` вызывается из dataplane packet paths: строки 2289, 2660, 3733, 3787; это не только внешний API.
+- `record_packet_dpi` вызывается из dataplane packet paths: строки 2211, 2582, 3655, 3710; это не только внешний API.
 - `record_dpi` вызывается из `record_packet_dpi` и является точкой публикации в ring/broadcast.
-- `DPI_BROADCAST.receiver_count()` читается engine на строке 3454 для определения `dpi_enabled`.
-- `SYSCALLS_CLIENTS` изменяется RAII `SyscallsClient::new/Drop` и читается engine на строке 3455 для `syscalls_enabled`.
-- `GLOBAL_IO_COUNTERS` записывается engine в строке 3513 и читается web-panel monitoring.
+- `DPI_BROADCAST.receiver_count()` читается engine на строке 3376 для определения `dpi_enabled`.
+- `SYSCALLS_CLIENTS` изменяется RAII `SyscallsClient::new/Drop` и читается engine на строке 3377 для `syscalls_enabled`.
+- `GLOBAL_IO_COUNTERS` записывается engine в строке 3435 и читается web-panel monitoring.
 - `ACTIVE_SESSIONS_GAUGE` меняется при insert/remove hot sessions (1901, 1906); capacity gauge обновляется в 1897.
 - `ENGINE_EPOCHS_GAUGE`, `STREAM_REPAIRS_GAUGE`, `STREAM_INVENTORY_GAUGE` обновляются engine (1913–1915) и читаются monitoring.
 - `record_crypto_op` вызывается crypto/dataplane path (3658, 3905).
@@ -464,16 +466,16 @@ Metrics должны иметь отдельного владельца/моду
 
 ## 9.3. Анализ следующего кандидата: ReplayState и RTP/SRTP
 
-Реализация `protocol.rs` имеет blob SHA `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8` (6 280 строк), который совпадает с текущим source snapshot. Полный поиск всех Rust-файлов `rust-server/src`, упомянутый ниже, был выполнен на историческом commit `8d31b20e7fa4b4a104a488c91e431c6f838afa18`; его отрицательные результаты следует считать привязанными к тому дереву, пока поиск не повторён на новом HEAD.
+Текущий `protocol.rs` имеет blob SHA `7efeb54a7706e57e3a8b612eb77a33c03014483d` (6 334 строки); реализация `ReplayState` находится в отдельном `protocol/replay.rs` с SHA `e0306a82cf39197c5cdfc41a2c15fe50e53c2e45`. Полный поиск всех Rust-файлов `rust-server/src`, упомянутый ниже, был выполнен на историческом commit `8d31b20e7fa4b4a104a488c91e431c6f838afa18`; его отрицательные результаты относятся только к тому дереву и не подтверждают отсутствие внешних callers на текущем HEAD.
 
 ### ReplayState: зависимости и владение
 
-Реализация находится в строках 938–1017. Внешних Rust callers за пределами `protocol.rs` не найдено. Все использования:
-- поле `HotSession.replay` (1067);
-- инициализация при создании `HotSession` (1128);
-- приём sequence number в `handle_existing` (2589);
-- предварительное принятие sequence number первого GETCONF при создании новой сессии после reconnect (2028–2043);
-- встроенные тесты replay window.
+Реализация находится в `rust-server/src/protocol/replay.rs` (строки 1–80). В `protocol.rs` подключение и re-export расположены на строках 938–939. Полный поиск внешних Rust callers на текущем HEAD не повторялся; исторический поиск из §9.1 не является доказательством их отсутствия сейчас. Подтверждённые использования внутри `protocol.rs`:
+- поле `HotSession.replay` (989);
+- инициализация в `HotSession::legacy` (1050);
+- предварительное принятие sequence number при создании новой сессии после reconnect (1957–1958);
+- проверка sequence number существующей сессии (2550);
+- replay tests в общем `tests` module (5542–6003 и 6285–6334).
 
 Состояние принадлежит конкретной `HotSession`; отдельной глобальной синхронизации нет. Все операции происходят в dataplane execution context при обработке конкретной сессии. Оно не зависит от DB, App, Tokio, RouteTable, PacketOutput или crypto keys.
 
@@ -502,18 +504,13 @@ Metrics должны иметь отдельного владельца/моду
 - начальные sequence в верхней половине u16;
 - нагрузочный сценарий 10 независимых клиентов.
 
-Не обнаружены отдельные тесты на точные границы forward/backward 16 383/16 384, forward 32 767/32 768, повторное использование bitmap slot после полного rollover окна и случайные перестановки в пределах окна. Это пробел тестового покрытия, но не доказательство ошибки алгоритма. Перед переносом стоит добавить/выполнить независимую reference-model проверку этих границ; сами тесты добавлять только в рамках отдельного разрешения на изменение кода.
+В текущем snapshot эти проверки уже добавлены: `replay_window_enforces_exact_window_and_half_range_boundaries` покрывает границы окна и half-range; `replay_window_reuses_bitmap_slots_without_accepting_stale_sequences` проверяет повторное использование bitmap slots; `replay_window_matches_independent_reference_model` сравнивает seeded-random последовательности с независимой reference model. Эти тесты находятся в родительском `protocol.rs`, а не в `replay.rs`. Наличие unit tests подтверждает проверенное поведение самого алгоритма на указанных сценариях, но не заменяет integration characterization через `ProtocolEngine`.
 
 ### Оценка извлечения ReplayState
 
-**Кандидат с низкой связностью и подходящий для первого небольшого переноса после диагностики.** Его можно вынести в дочерний модуль `protocol/replay.rs` без изменения алгоритма и wire contract:
-- перенести структуру, константы и методы;
-- сделать тип и используемые родителем методы видимыми через `pub(super)`, не оставляя ненужный внешний `pub`;
-- перенести replay-specific tests в дочерний модуль либо оставить их в родительском тестовом модуле с минимально необходимой видимостью;
-- в `HotSession` оставить только поле типа `ReplayState` и вызовы `new/accept`;
-- не менять размер окна, sequence arithmetic, порядок вызова относительно аутентификации и reconnect seed.
+**Извлечение реализации уже выполнено.** В `protocol.rs` объявлен `mod replay;` и сохранён re-export `pub use replay::ReplayState;` (строки 938–939). В `replay.rs` находятся структура, константы и все пять методов алгоритма. `new()` имеет видимость `pub(crate)`, `accept()` — `pub(super)`, внутренние bitmap methods остаются приватными. Поле и оба call sites остались в `protocol.rs`.
 
-Это архитектурная оценка, а не разрешение на перенос. Исходный код не менялся.
+**Незавершённая часть этапа:** replay-specific unit tests и helper `ReplayReference` всё ещё находятся в родительском `protocol.rs`; их перенос в дочерний тестовый модуль не выполнен. В рамках текущей проверки исходный код не менялся, тесты и CI не запускались. Поэтому перенос реализации подтверждён, но полный этап по первоначальным критериям приёмки нельзя объявить завершённым.
 
 ### OutState и RTP clocks: не смешивать с ReplayState
 
@@ -528,7 +525,7 @@ Metrics должны иметь отдельного владельца/моду
 
 ### RTP/SRTP crypto helpers: связный, но не автономный блок
 
-Криптографические функции находятся преимущественно в строках 3545–3900:
+Криптографические функции находятся преимущественно в строках 3467–3822:
 - `make_aes_key`, `make_hmac_key`, `aes_ctr`, `build_srtp_iv`;
 - `rtp_header_len`;
 - `unwrap_legacy_in_place`;
@@ -561,7 +558,7 @@ Metrics должны иметь отдельного владельца/моду
 
 ### 9.4. Session, credentials и password epochs
 
-Проверено по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8, main.rs SHA 68a5e48cbb3193e15f5054bca28dbed85b23e0a5 и всем 23 Rust-файлам rust-server/src на целевой ветке.
+Первоначальная проверка этого раздела выполнялась по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8, main.rs SHA 68a5e48cbb3193e15f5054bca28dbed85b23e0a5 и 23 Rust-файлам rust-server/src. После извлечения ReplayState текущий protocol.rs имеет SHA 7efeb54a7706e57e3a8b612eb77a33c03014483d; полный повторный поиск по всем файлам здесь не выполнялся.
 
 #### Владение и назначение типов
 
@@ -625,7 +622,7 @@ Metrics должны иметь отдельного владельца/моду
 
 В GETCONF DB write guard удерживается при вызове purge_stale_password_sessions и purge_replaced_worker_sessions. Первая функция может вызвать log_event; проверенная реализация log_event берёт только отдельный std Mutex App.logs, освобождает его и не обращается к DB. Purge также использует DashMap App.sessions, CancellationToken и command (non-blocking try_send), без дополнительного DB lock и без await. Поэтому найдено удлинение DB critical section, но **не доказан обратный lock order или deadlock**.
 
-Epoch guard в GETCONF освобождается явно на строке 5099 после отправки команд ответа. ControlWriter::write — async-обёртка над синхронным command/try_send, не socket write и не ожидание фактической отправки. После DB scope и освобождения epoch guard возможен вызов refresh_credentials.
+Epoch guard в GETCONF освобождается явно на строке 5021 после отправки команд ответа. ControlWriter::write — async-обёртка над синхронным command/try_send, не socket write и не ожидание фактической отправки. После DB scope и освобождения epoch guard возможен вызов refresh_credentials.
 
 В проверенных путях не найдено захвата epoch mutex при уже удерживаемом DB guard. Это вывод по всем 23 Rust-файлам rust-server/src на указанной ветке, не формальная гарантия для будущих изменений или non-Rust/generated code.
 
@@ -639,7 +636,7 @@ Epoch guard в GETCONF освобождается явно на строке 509
 
 ### 9.5. Lifecycle: создание, reconnect, epoch replacement, disconnect и удаление
 
-Проверено по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8. Это карта фактических переходов, не предложение менять протокол.
+Первоначальная проверка карты выполнялась по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8. В текущем snapshot файл имеет SHA 7efeb54a7706e57e3a8b612eb77a33c03014483d; переходы в этом разделе не перепроверялись по отдельности в рамках текущей проверки.
 
 #### Переходы состояний
 
@@ -692,7 +689,7 @@ Session.password — неизменяемый String, задаваемый в Se
 
 #### GETCONF: DB/public state и dataplane commands не являются одной атомарной операцией
 
-По фактическому handle_getconf (protocol.rs около 4644–5107):
+По фактическому handle_getconf (protocol.rs, строки 4567–5030):
 
 - Внутри per-password epoch lock и DB write scope epoch.admit может изменить App password epoch; set_public_epoch обновляет public Session generation/salt; worker_id/desired_stream_count также записываются в Session. В том же DB scope могут меняться IP и persistence revision.
 - Вызовы purge_stale_password_sessions и purge_replaced_worker_sessions ставят DropSession commands, игнорируя ошибки try_send, и удаляют соответствующие App.sessions entries независимо от того, дошла ли команда до engine.
@@ -706,7 +703,7 @@ Session.password — неизменяемый String, задаваемый в Se
 
 ### 9.6. Аварийный перезапуск dataplane и восстановление
 
-Проверено по dataplane.rs SHA 4a058710c07a2f41ca1a6ee8a0fc415279a1efdb, protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8 и main.rs SHA 68a5e48cbb3193e15f5054bca28dbed85b23e0a5.
+Первоначальная проверка выполнялась по dataplane.rs SHA 4a058710c07a2f41ca1a6ee8a0fc415279a1efdb, protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8 и main.rs SHA 68a5e48cbb3193e15f5054bca28dbed85b23e0a5. В текущем snapshot protocol.rs имеет SHA 7efeb54a7706e57e3a8b612eb77a33c03014483d; dataplane.rs и main.rs в проверенном source manifest не изменились.
 
 #### Что реально перезапускается
 
@@ -771,7 +768,7 @@ Session.password — неизменяемый String, задаваемый в Se
 
 ### 9.7. CancellationToken, in-flight handlers и дополнительные пути удаления
 
-Проверено по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8, dataplane.rs SHA 4a058710c07a2f41ca1a6ee8a0fc415279a1efdb и всем 23 Rust-файлам rust-server/src на ветке migration/phase-1-foundation.
+Первоначальная проверка выполнялась по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8, dataplane.rs SHA 4a058710c07a2f41ca1a6ee8a0fc415279a1efdb и 23 Rust-файлам rust-server/src. Текущий protocol.rs имеет SHA 7efeb54a7706e57e3a8b612eb77a33c03014483d; полный поиск всех Rust-файлов в рамках этой проверки не повторялся.
 
 #### Session.cancel_token сейчас не управляет задачами
 
@@ -841,7 +838,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ### 9.8. Field-level карта ProtocolEngine: первая итерация
 
-Проверено по protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8, включая объявление ProtocolEngine (примерно строки 1767–1813), конструктор и все методы его impl/DataplaneLogic impl. Это карта владельца и основных операций, а не окончательная формальная матрица каждого чтения/записи.
+Проверено по protocol.rs SHA 7efeb54a7706e57e3a8b612eb77a33c03014483d, включая объявление ProtocolEngine (строки 1689–1736), конструктор и все методы его impl/DataplaneLogic impl. Реализация ReplayState вынесена отдельно и не меняет ownership ProtocolEngine. Это карта владельца и основных операций, а не окончательная формальная матрица каждого чтения/записи.
 
 | Группа полей | Поля | Основные операции | Граница/риск |
 |---|---|---|---|
@@ -878,7 +875,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ### 9.10. DTLS handshake и его связь с ProtocolEngine
 
-Проверено по shared/dtls.rs SHA 407915f519923b70473d48a936c663b98109f222 (2 790 строк) и protocol.rs SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8.
+Проверено по shared/dtls.rs SHA 407915f519923b70473d48a936c663b98109f222 (2 790 строк) и protocol.rs SHA 7efeb54a7706e57e3a8b612eb77a33c03014483d; реализация shared/dtls.rs в проверенном snapshot не изменилась.
 
 - В main.rs shared/dtls.rs подключён как общий crate module; protocol.rs обращается к нему через crate::dtls. В этом файле реализованы и DTLS client, и DTLS server; ProtocolEngine использует именно DtlsServerHandshake.
 - DtlsServerHandshake хранит сертификат, server/client random, handshake state/sequence, transcript, handshake reassembler, ephemeral key, group, master secret, EMS flag, record keys/protectors, SRTP keys, входящие application data и последний flight. Это полноценное отдельное состояние handshake, не часть HotSession.
@@ -894,7 +891,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ### 9.11. Head-of-line blocking внутри control_loop
 
-Повторно проверен control_loop (protocol.rs около строк 4038–4155). Обнаружена важная связь между semaphore и bounded ControlEvent queue:
+Повторно проверен control_loop (protocol.rs, строки 3960–4078). Обнаружена важная связь между semaphore и bounded ControlEvent queue:
 
 - CONTROL_TASK_CAPACITY = 128. При обработке каждого Payload или IngressBeforeTunnel control_loop выполняет jobs.clone().acquire_owned().await прямо внутри serial receive loop, до перехода к следующему receiver.recv().
 - Когда все 128 permits заняты, control_loop перестаёт читать ControlEvent queue и ждёт освобождения permit. В этот момент не обрабатываются не только новые Payload/Ingress, но также SessionCreated, SessionClosed, StreamRepair и IoCounters.
@@ -1009,7 +1006,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ## 10. Проверенные проблемы и открытые concurrency-вопросы
 
-Точечно перепроверено на текущем source snapshot ветки `migration/phase-1-foundation`: `protocol.rs` blob `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8`, `main.rs` blob `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, `dataplane/dataplane.rs` blob `4a058710c07a2f41ca1a6ee8a0fc415279a1efdb`, `web_panel/monitoring.rs` blob `7afef16ee91c331f1eb184a173dedd8222d19324`, `transport/tokio_io.rs` blob `02728b1ec6b6e902d8d3e0c68077facf4dd3a5ac`. Ниже отдельно отмечены выводы, основанные на более раннем широком поиске по ограниченному набору Rust-файлов: точечная сверка не является повторным полным поиском по всему дереву и не подтверждает отсутствие callers вне проверенного scope.
+Исходная точечная сверка этого раздела была выполнена для `protocol.rs` blob `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8`, `main.rs` blob `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, `dataplane/dataplane.rs` blob `4a058710c07a2f41ca1a6ee8a0fc415279a1efdb`, `web_panel/monitoring.rs` blob `7afef16ee91c331f1eb184a173dedd8222d19324`, `transport/tokio_io.rs` blob `02728b1ec6b6e902d8d3e0c68077facf4dd3a5ac`. Текущий `protocol.rs` имеет SHA `7efeb54a7706e57e3a8b612eb77a33c03014483d`; в рамках этой проверки повторно подтверждён его новый snapshot и перенос ReplayState, но не весь перечень concurrency assertions ниже. Ниже отдельно отмечены выводы, основанные на более раннем широком поиске по ограниченному набору Rust-файлов: точечная сверка не является повторным полным поиском по всему дереву и не подтверждает отсутствие callers вне проверенного scope.
 
 1. В `handle_getconf` `purge_stale_password_sessions` вызывается внутри scope с DB write guard; при удалении public Session функция вызывает `log_event`. По проверенной реализации `log_event` использует отдельный `App.logs` mutex и не обращается к DB. Это удлиняет DB critical section и добавляет вложенный захват logs mutex, но обратный lock order или deadlock этим не доказан.
 2. GETCONF и DISCONNECT используют порядок per-password epoch mutex → DB lock; preliminary GETCONF DB read завершается до захвата epoch mutex. В проверенных web_panel callers DB write scope освобождается до credential refresh/drop/epoch cleanup. Обратный DB → epoch захват не найден.
@@ -1039,15 +1036,15 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ## 11. Тесты и проверки после каждого будущего переноса
 
-Встроенный `#[cfg(test)] mod tests` начинается на строке 5404 и продолжается до конца файла (строка 6280) в проверенной версии `protocol.rs` (blob SHA `ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8`). В нём 40 тестовых функций. Ниже — инвентаризация по фактическим именам; helper-функции и fixture constructors не включены. Три concurrency-теста, ранее перечисленные в подразделе Session admission/reconnect/concurrency, в этом source snapshot отсутствуют и удалены из списка.
+Встроенный `#[cfg(test)] mod tests` начинается на строке 5326 и продолжается до конца файла (строка 6334) в текущей версии `protocol.rs` (blob SHA `7efeb54a7706e57e3a8b612eb77a33c03014483d`). В нём 46 тестовых функций. Ниже — инвентаризация по фактическим именам; helper-функции, `ReplayReference` и fixture constructors не включены в счётчик. Три concurrency-теста, которые прежняя редакция ошибочно считала отсутствующими, фактически присутствуют и включены ниже.
 
 - Конфигурация и auth: `hot_tunnel_configuration_preserves_client_ip_and_replaces_dns`, `password_authentication_authorizes_main_and_slots`, `legacy_json_migration_with_16_char_passwords_and_ip`.
 - Диагностический протокол: `diagnostic_request_reader_accepts_128_bytes_and_rejects_more`.
 - Session TTL/maintenance: `public_auth_ghost_ttl_is_two_minutes_and_does_not_underflow`, `hot_authenticated_idle_timeout_is_ten_hours`, `idle_keepalives_are_ignored_after_refreshing_session_activity`.
 - Epoch/generation: `epoch_cache_is_swept_regularly_and_expires_after_one_hour`, `getconf_epoch_parser_is_strict`, `generation_parser_accepts_decimal_boundaries_without_timestamp_ordering`, `generation_parser_rejects_non_decimal_and_overflow_values`.
-- RTP/replay: `rtp_clocks_follow_elapsed_media_time`, `replay_window_handles_u16_wrap_and_duplicates`, `replay_window_accepts_one_hundred_thousand_packets_through_wraps`, `replay_window_rejects_deterministic_duplicates_and_stale_packets`, `replay_window_accepts_initial_sequence_in_upper_half`.
+- RTP/replay: `rtp_clocks_follow_elapsed_media_time`, `replay_window_handles_u16_wrap_and_duplicates`, `replay_window_enforces_exact_window_and_half_range_boundaries`, `replay_window_accepts_one_hundred_thousand_packets_through_wraps`, `replay_window_rejects_deterministic_duplicates_and_stale_packets`, `replay_window_accepts_initial_sequence_in_upper_half`, `replay_window_reuses_bitmap_slots_without_accepting_stale_sequences`, `replay_window_matches_independent_reference_model`.
 - GETCONF/wire/crypto: `tunconf_padding_is_sized_for_audio_frames`, `client_getconf_fixture_authenticates_with_matching_password_only`, `client_getconf_fixture_rejects_every_single_bit_wire_mutation`, `client_fixture_creates_hot_session_and_control_event_through_engine`, `client_fixture_with_wrong_server_key_cannot_create_a_hot_session`.
-- Session admission/reconnect/concurrency: `duplicate_client_handshake_replaces_in_place_without_a_phantom_session`, `ten_client_endpoints_complete_the_encrypted_setup_path_without_collisions`, `reconnect_session_key_replaces_stale_and_conflicting_values`, `active_password_session_replaces_any_different_key_without_ordering`, `active_session_key_retires_every_different_session`, `disconnect_targets_requester_and_all_password_sessions`.
+- Session admission/reconnect/concurrency: `duplicate_client_handshake_replaces_in_place_without_a_phantom_session`, `ten_client_endpoints_complete_the_encrypted_setup_path_without_collisions`, `reconnect_session_key_replaces_stale_and_conflicting_values`, `active_password_session_replaces_any_different_key_without_ordering`, `active_session_key_retires_every_different_session`, `concurrent_session_admission_accepts_each_new_session_key`, `ten_clients_concurrent_reconnections_keep_password_identities_isolated`, `same_password_reconnections_converge_to_a_complete_generation_pair`, `disconnect_targets_requester_and_all_password_sessions`.
 - Stream control/repair: `stream_control_payload_is_compact_and_deterministic`, `stream_repair_round_deduplicates_and_escalates_by_sequence`, `stream_repair_round_emits_alive_after_recovery`, `ten_stream_repair_rounds_converge_without_cross_client_state`, `stream_control_payload_represents_all_supported_workers`, `stream_control_payload_caps_untrusted_worker_list_at_u8_limit`, `test_bootstrap_effective_workers_prevents_phantom_max_repair`, `test_stream_descriptor_tracking_and_no_leak_on_reconnect_and_teardown`.
 - GETWORKERS: `test_two_stage_handshake_getworkers_parsing_and_limits`.
 - UDP/control flushing: `session_lease_is_control`, `udp_flushes_control_without_flushing_regular_data`.
@@ -1095,7 +1092,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ### 12.2. Последовательность модулей
 
-1. **ReplayState → protocol/replay.rs.** Изолированный алгоритм без зависимостей от App, DB, Tokio, RouteTable, PacketOutput и crypto contexts. Подробная инструкция и критерии приёмки — §12.3.
+1. **ReplayState → protocol/replay.rs — реализация извлечена.** Реализация уже вынесена; replay-specific tests остаются в родительском тестовом модуле. Статус и оставшаяся работа — §12.3.
 2. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить существующий путь типов через re-export. Оставить lock_password_epoch и helpers, зависящие от App/DB, в control plane. Не объединять с engine-owned EpochValue cache.
 3. **Diagnostics.** Разделить listeners, wire frame types, metrics и TUNCONF helpers по фактическому ownership. Не перемещать старый диапазон 77–608 одним блоком. До отдельного изменения функциональности сохранить установленный факт: в проверенном scope consumer SYSCALLS_BROADCAST найден, publisher не найден.
 4. **Stream inventory/repair.** Выделять чистые типы/алгоритмы отдельно от orchestration, которая изменяет HotSession, RouteTable и отправляет ControlEvent/ProtocolCommand. Сохранить identity key password + generation + salt, cadence, retry/expiry и queue failure semantics.
@@ -1104,62 +1101,46 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 7. **Runtime, factory, snapshots и ControlEvent lifecycle.** После фиксации restart/shutdown semantics, generation tagging, bounded queue behavior и counter publication. Не менять restart policy или delivery guarantees в рамках структурного переноса.
 8. **ProtocolEngine и DataplaneLogic.** Последними: это интеграционное ядро, связывающее packet IO, HotSession, RouteTable, crypto, metrics и runtime.
 
-Полный integration characterization всего runtime не является предварительным условием для первого изолированного ReplayState-переноса. Он обязателен перед этапами, которые затрагивают соответствующие lifecycle, queue, control-plane или runtime boundaries.
+Полный integration characterization всего runtime не был предварительным условием для изолированного извлечения реализации ReplayState. Перед следующими этапами он обязателен для тех lifecycle, queue, control-plane и runtime boundaries, которые затрагивает соответствующий перенос.
 
-### 12.3. Рабочая инструкция первого этапа: ReplayState
+### 12.3. Состояние первого этапа: ReplayState
 
-**Текущий source snapshot:** rust-server/src/protocol/protocol.rs, SHA ae7c8f5396e3f76781b13e7b0a3c8b52be77cbd8.
+**Проверенный source snapshot:**
+- `rust-server/src/protocol/protocol.rs`: SHA `7efeb54a7706e57e3a8b612eb77a33c03014483d`, 6 334 строки.
+- `rust-server/src/protocol/replay.rs`: SHA `e0306a82cf39197c5cdfc41a2c15fe50e53c2e45`, 81 строка.
 
-**Текущая реализация:**
-- ReplayState: строки 938–1017.
-- Константы REPLAY_WINDOW_BITS = 16_384 и REPLAY_WORD_BITS = 64.
-- Поле HotSession.replay: строка 1067.
-- Создание состояния: HotSession::legacy, строка 1128.
-- Первичная обработка replay sequence при создании сессии: строки 2035–2037.
-- Проверка входящего sequence в существующей сессии: строки 2626–2632.
-- Существующие replay tests находятся в общем tests module; точные имена перечислены в §11.
+**Фактическое состояние реализации:**
+- `ReplayState`, поля и методы алгоритма находятся в `replay.rs`, строки 1–80.
+- Константы `REPLAY_WINDOW_BITS = 16_384` и `REPLAY_WORD_BITS = 64`: строки 7–8.
+- `mod replay;` и `pub use replay::ReplayState;`: `protocol.rs`, строки 938–939.
+- Поле `HotSession.replay`: строка 989.
+- Создание состояния в `HotSession::legacy`: строка 1050.
+- Первичная обработка replay sequence при создании сессии после reconnect: строки 1957–1958.
+- Проверка входящего sequence существующей сессии: строка 2550.
+- Тестовый модуль родительского файла начинается на строке 5326; все replay tests пока находятся там.
 
-**Целевой файл:** rust-server/src/protocol/replay.rs.
+**Что уже выполнено:**
+- структура, константы и методы `new`, `accept`, `set_srtp_bit`, `clear_advanced`, `test_srtp_bit` вынесены без изменения алгоритма;
+- тип re-export-ится из родительского модуля;
+- `new()` имеет видимость `pub(crate)`, `accept()` — `pub(super)`, bitmap methods приватны;
+- поле `HotSession.replay`, инициализация и оба call sites остались в `protocol.rs`;
+- отдельный файл не добавляет зависимостей и не меняет wire format.
 
-**Переместить без изменения алгоритма:**
-- структуру ReplayState;
-- константы REPLAY_WINDOW_BITS, REPLAY_WORD_BITS;
-- реализацию new, accept, set_srtp_bit, clear_advanced, test_srtp_bit;
-- относящиеся исключительно к ReplayState unit tests.
+**Что ещё не выполнено:**
+- replay-specific unit tests и helper `ReplayReference` не перенесены в дочерний тестовый модуль;
+- тест `ten_clients_one_gigabit_replay_path_is_predictable` остаётся в родительском integration/performance scope — это соответствует исходному плану;
+- тесты и CI в рамках этой документальной проверки не запускались, поэтому результат выполнения тестов здесь не утверждается.
 
-**Оставить в protocol.rs:**
-- поле HotSession.replay;
-- инициализацию ReplayState::new();
-- оба места вызова accept();
-- интеграционные тесты, создающие HotSession/ProtocolEngine.
+**Текущие replay tests в protocol.rs:**
+- `replay_window_handles_u16_wrap_and_duplicates` (5542);
+- `replay_window_enforces_exact_window_and_half_range_boundaries` (5553);
+- `replay_window_accepts_one_hundred_thousand_packets_through_wraps` (5979);
+- `replay_window_rejects_deterministic_duplicates_and_stale_packets` (5987);
+- `replay_window_accepts_initial_sequence_in_upper_half` (5998);
+- `replay_window_reuses_bitmap_slots_without_accepting_stale_sequences` (6285);
+- `replay_window_matches_independent_reference_model` (6296), использует helper `ReplayReference` (6228–6284).
 
-**Модульная связность и видимость:**
-- объявить дочерний модуль mod replay;
-- сохранить прежний доступ к типу из родительского модуля через pub use replay::ReplayState (либо эквивалентный re-export с минимальной видимостью, согласованной с текущими callers);
-- поскольку родительский модуль вызывает accept(), сделать этот метод доступным родителю и его дочерним модулям, например pub(super); не оставлять его приватным внутри replay.rs, иначе вызовы из родительского protocol.rs не скомпилируются;
-- new() сохранить не шире текущего pub(crate), остальные внутренние bitmap methods оставить приватными;
-- не добавлять зависимости в Cargo.toml и не менять wire format.
-
-**Characterization cases до переноса:**
-1. Первый sequence принимается; повтор того же sequence отклоняется.
-2. Forward movement на 1 и на 16 383 принимается; forward movement на 16 384 и более сбрасывает старое окно и принимает новый highest.
-3. Пакет позади highest на 16 383 принимается, если его bitmap bit ещё не установлен; на 16 384 — отклоняется.
-4. Проверить границу half-range: forward distance 32 767 трактуется как forward; 32 768 не трактуется как forward и проходит backward/stale ветвь согласно текущему алгоритму.
-5. Проверить переходы через u16 wrap в обе стороны, включая дубликаты до и после wrap.
-6. Проверить повторное использование bitmap slot после продвижения окна на 16 384 и на 16 385 позиций: старый bit не должен ошибочно блокировать новый sequence.
-7. Проверить out-of-order последовательности внутри окна, повторную доставку каждого принятого элемента и stale values за пределами окна.
-8. Сравнить детерминированные и seeded-random последовательности с независимой reference model, основанной на расширенном монотонном sequence space и множестве уже принятых значений в активном окне. Reference model не должна повторять bitmap implementation или его modulo-indexing.
-9. Сохранить текущие тесты wrap, 100 000 последовательных пакетов, duplicates/stale и upper-half initial sequence. Тест ten_clients_one_gigabit_replay_path_is_predictable оставить в protocol integration/performance suite: он проверяет независимые экземпляры и accounting fixture, а не только внутреннюю реализацию bitmap.
-
-**Критерии приёмки переноса:**
-- все существующие replay assertions сохраняют результат;
-- новые boundary/reference-model tests проходят до и после переноса с идентичными результатами;
-- два call sites в ProtocolEngine продолжают вызывать тот же алгоритм;
-- HotSession сохраняет одно независимое ReplayState на каждую сессию;
-- внешний путь к ReplayState и crate visibility не ломаются;
-- diff не содержит изменения replay semantics, session lifecycle, packet handling или wire protocol.
-
-Не исправлять возможные ошибки алгоритма в этом этапе. Если reference model выявит расхождение с текущим поведением, остановить перенос и вынести результат на отдельное решение пользователя.
+**Следующий безопасный шаг декомпозиции:** перенести только перечисленные replay-specific unit tests и helper `ReplayReference` в тестовый модуль `replay.rs`, сохранив performance/integration test в `protocol.rs`. До отдельного разрешения пользователя этот перенос не выполнять. Не менять алгоритм, размер окна, sequence arithmetic, порядок вызова относительно аутентификации и reconnect seed.
 
 ### 12.4. Проверки после переноса
 
@@ -1174,16 +1155,15 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ## 13. Вывод и критерий готовности
 
-**Документ готов как пошаговое руководство к структурной декомпозиции при соблюдении preflight gates §12.1.** Он определяет:
-- проверенную архитектуру, ownership и cross-layer boundaries;
-- зависимости и эффекты команд/событий;
-- фактические runtime, queue, restart, shutdown и accounting semantics;
-- тестовый inventory и известные integration gaps;
-- последовательность модулей с учётом риска;
-- точный scope, видимость, call sites, characterization cases и критерии приёмки первого ReplayState-переноса;
-- обязательные проверки каждого этапа и границы, за которыми структурный перенос превращается в изменение поведения.
+**Документ актуализирован как карта текущего состояния и руководство для следующих этапов декомпозиции.** В нём зафиксированы:
+- актуальные SHA и размеры `protocol.rs` и `protocol/replay.rs`;
+- пересчитанная карта диапазонов `protocol.rs`;
+- фактическое состояние извлечения ReplayState;
+- актуальный инвентарь из 46 тестовых функций;
+- оставшаяся работа по переносу replay-specific tests;
+- границы ownership, runtime, queues, shutdown и известные integration gaps.
 
-Готовность руководства не означает, что все integration gaps уже закрыты, что CI baseline уже снят или что код разрешено менять. Baseline и точные feature/target settings фиксируются непосредственно перед каждым соответствующим изменением. Runtime/lifecycle characterization выполняется до этапов, затрагивающих эти подсистемы, а не откладывает первый изолированный ReplayState этап.
+Первый этап нельзя считать полностью закрытым по первоначальным критериям: реализация вынесена, но unit tests остаются в родительском файле, а тесты/CI после переноса в рамках этой проверки не запускались. Следующие этапы требуют отдельного baseline по точным feature/target settings и preflight gates §12.1.
 
 Ограничения остаются обязательными:
 1. Не менять код, тесты, workflow или поведение без отдельного разрешения пользователя.
@@ -1191,4 +1171,4 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 3. Любые исправления найденных функциональных/security/concurrency defects выполнять отдельными согласованными изменениями, не смешивая их с переносом.
 4. Если фактический source SHA отличается от manifest, повторно проверить соответствующую часть документа до применения инструкции.
 
-В этом документальном изменении исходный код, тесты, workflow и CI не затрагиваются.
+В этом документальном изменении исходный код, тесты и workflow не изменялись. CI не запускался.
