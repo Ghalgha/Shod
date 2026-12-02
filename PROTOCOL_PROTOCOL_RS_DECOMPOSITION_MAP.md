@@ -338,7 +338,7 @@ ControlEvent отправляются через один bounded mpsc sender ca
 | `session.rs` | Публичный `Session`, `StreamDebugMetrics` и `StreamDebugSnapshot` | `App.sessions` и поля `App` используют тип из `protocol`; проверить все main.rs/web-panel callers и сохранить публичный путь. Не переносить вместе с ним engine-owned `HotSession`/`HotSessionCold`; debug state имеет отдельный lifecycle и потребителей |
 | `credentials.rs` | `Credential`/`CredentialSet`, build/refresh и credential-access helpers | Зависимости от DB, `App.derived_keys`, process snapshots и crypto derivation; `CredentialSet` передаётся в dataplane через `ProtocolCommand` и используется runtime factory. Развести credential access/routing helpers, если их DB-зависимость размывает границу |
 | `epoch.rs` | `PasswordEpochSlot`/`PasswordEpochState`, per-password lock и admission helpers | Проверить GETCONF, janitors и lock order. Не смешивать control-plane password epoch с engine `EpochValue`: это разные представления. `EPOCHS_SNAPSHOT` — runtime/engine snapshot, а `CREDENTIALS_SNAPSHOT` не относится к epoch state |
-| `protocol/replay.rs` | `ReplayState` и его алгоритм replay-window | Внешних Rust callers вне `protocol.rs` не найдено; состояние встроено в `HotSession`. Сохранить текущий API/алгоритм без wire изменений; нужны boundary/reference-model tests |
+| `protocol/replay.rs` | Реализация `ReplayState` и алгоритм replay-window уже вынесены из `protocol.rs`; поле и call sites остались в `HotSession`. | Полный поиск внешних Rust callers на текущем HEAD не повторялся; исторический поиск из §9.1 не подтверждает их отсутствие сейчас. Unit tests пока остаются в родительском файле. |
 | `rtp_crypto.rs` | Кандидатно: AES/HMAC key helpers, RTP parsing, SRTP unwrap/wrap и packet crypto primitives | Это не автономный диапазон: AES/HMAC contexts принадлежат `Credential`/`HotSession`, операции используют `OutState`, `ReplayState`, `DecodedPacket` и packet buffers. Сначала определить узкий API и byte-level fixtures; иначе перенос создаст обратные зависимости на engine state |
 | `stream_state.rs` | Engine-owned inventory/repair state и связанные алгоритмы | Проверить ownership в `ProtocolEngine`, identity isolation и lifecycle. `StreamDebugMetrics` находится на public `Session` и имеет отдельный cross-layer lifecycle — не объединять автоматически с engine stream state |
 | `commands.rs` | `ProtocolCommand`/`ControlEvent` и их wire-internal payload types | Проверить обе стороны bounded channels, enqueue failure semantics и зависимости вариантов от `CredentialSet`, `Session`, `IoCounters` и oneshot |
@@ -554,7 +554,7 @@ Metrics должны иметь отдельного владельца/моду
 
 Особенность: аргумент `_expected_srtp` у `unwrap_legacy_in_place` сейчас не используется, а возвращаемое `DecodedPacket.is_srtp` всегда равно `true`. Все найденные успешные пути создания legacy session получают это значение из decoded packet. Это похоже на устаревший параметр/остаток прежней развилки, но без полной проверки истории и всех протокольных ожиданий не объявляется дефектом. Удалять параметр или менять поле при структурном переносе нельзя.
 
-**Рекомендация:** не извлекать весь RTP/SRTP block сейчас. Это более рискованный слой, тесно связанный с HotSession, DTLS admission, PacketOutput, packet buffer и wire fixtures. Сначала допустимо отдельно извлечь только ReplayState. Crypto helpers рассматривать позже как единый внутренний модуль с неизменёнными входами/выходами и обязательным сравнением byte-for-byte fixtures.
+**Рекомендация:** не извлекать весь RTP/SRTP block сейчас. Это более рискованный слой, тесно связанный с HotSession, DTLS admission, PacketOutput, packet buffer и wire fixtures. Извлечение реализации ReplayState уже выполнено; сначала следует завершить перенос относящихся к ней unit tests. Crypto helpers рассматривать позже как единый внутренний модуль с неизменёнными входами/выходами и обязательным сравнением byte-for-byte fixtures.
 
 ### 9.4. Session, credentials и password epochs
 
@@ -566,7 +566,7 @@ Metrics должны иметь отдельного владельца/моду
 |---|---|---|
 | Session (753–817) | Публичный объект в App.sessions: DashMap<u64, Arc<Session>>. Содержит immutable identity (id, address, password, created_at, is_srtp), generation/salt, worker/desired streams, tunnel IP, activity/traffic counters, flags, stream debug и CancellationToken. | Не dataplane hot state. Его используют control plane, janitors, web panel и lifecycle handlers. Сохранить публичный путь/совместимость при любом переносе. |
 | HotSessionCold (1049–1056) | Dataplane-owned cold metadata: password, generation, salt, wrap key, Arc<Session>, optional outbound key. | Связывает hot session с public Session и credential identity; не извлекать отдельно от lifecycle HotSession. |
-| HotSession (1058+) | Элемент ProtocolEngine.sessions: Slab<HotSession>; peer/local endpoint, AES/HMAC state, OutState, ReplayState, tunnel/route registration, worker state, counters, cold metadata. | Только dataplane; согласован с by_peer, by_id, RouteTable и engine callbacks. Оставить в engine-модуле на ранних этапах. |
+| HotSession (980+) | Элемент ProtocolEngine.sessions: Slab<HotSession>; peer/local endpoint, AES/HMAC state, OutState, ReplayState, tunnel/route registration, worker state, counters, cold metadata. | Только dataplane; согласован с by_peer, by_id, RouteTable и engine callbacks. Оставить в engine-модуле на ранних этапах. |
 | Credential / CredentialSet (около 819–850) | Immutable credentials, собранные в Arc<CredentialSet>: password, derived key, AES/HMAC и deterministic DTLS client/server keys. Engine читает entries при admission. | Не смешивать с public Session или App epoch mutex. Это engine credential snapshot. |
 | PasswordEpochSlot / PasswordEpochState (614–655) | В App.password_epochs: DashMap по password → Arc slot; slot содержит Tokio Mutex состояния generation+salt и AtomicU64 last_used_ms. | State primitive можно рассматривать отдельно, но lock helpers зависят от App, DashMap и Session. |
 | ProtocolEngine.epochs: HashMap<String, EpochValue> | Отдельный engine-owned cache, где EpochValue хранит только last_seen_ms. | Это НЕ PasswordEpochState и не авторитетное generation/salt состояние. Не объединять эти два «epoch» слоя. |
@@ -1144,14 +1144,14 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ### 12.4. Проверки после переноса
 
-Для первого ReplayState этапа обязательны:
+Для завершения ReplayState этапа обязательны следующие проверки:
 - исходный и итоговый cargo fmt --check;
 - тесты rust-server, включающие replay unit tests и protocol integration tests;
 - cargo clippy с feature/target settings CI;
 - все затронутые server targets;
 - проверка git diff --check, списка изменённых файлов и публичных/re-export путей.
 
-Общие runtime integration tests из §11 обязательны на соответствующих этапах §12.2, но не должны искусственно блокировать изолированный перенос ReplayState.
+Общие runtime integration tests из §11 обязательны на соответствующих этапах §12.2. Они не были обязательным предварительным условием для изолированного извлечения реализации ReplayState, но остаются обязательными для будущих этапов, затрагивающих runtime/lifecycle boundaries.
 
 ## 13. Вывод и критерий готовности
 
