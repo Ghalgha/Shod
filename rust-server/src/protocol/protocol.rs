@@ -5735,7 +5735,7 @@ mod tests {
         );
     }
 
-        #[test]
+    #[test]
     fn active_session_key_retires_every_different_session() {
         assert!(session_is_retired_by_epoch(
             "pass1", 41, "old-a", "pass1", 42, "current"
@@ -5757,14 +5757,14 @@ mod tests {
         ));
     }
 
-        #[test]
+    #[test]
     fn disconnect_targets_requester_and_all_password_sessions() {
         assert!(session_is_disconnected_password(7, "", 7, "pass"));
         assert!(session_is_disconnected_password(8, "pass", 7, "pass"));
         assert!(!session_is_disconnected_password(8, "other", 7, "pass"));
     }
 
-            #[test]
+    #[test]
     fn ten_stream_repair_rounds_converge_without_cross_client_state() {
         let mut rounds: Vec<_> = (0..10).map(|_| StreamRepairRound::default()).collect();
         for (client, round) in rounds.iter_mut().enumerate() {
