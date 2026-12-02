@@ -1,11 +1,12 @@
-use super::common::{
-    read_diagnostic_request, write_diagnostic_line, DIAGNOSTIC_CLIENT_LIMIT,
-    DIAGNOSTIC_HANDSHAKE_TIMEOUT, DIAGNOSTIC_LEASE,
-};
 use super::super::metrics::SYSCALLS_CLIENTS;
+use super::common::{
+    DIAGNOSTIC_CLIENT_LIMIT, DIAGNOSTIC_HANDSHAKE_TIMEOUT, DIAGNOSTIC_LEASE,
+    read_diagnostic_request, write_diagnostic_line,
+};
 use crate::App;
 use anyhow::Result;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tokio::sync::Semaphore;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -147,4 +148,3 @@ impl Drop for SyscallsClient {
         SYSCALLS_CLIENTS.fetch_sub(1, Ordering::AcqRel);
     }
 }
-

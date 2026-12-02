@@ -1,6 +1,7 @@
+use super::super::PANEL_RESTART_NOTICE;
 use super::common::{
-    read_diagnostic_request, write_diagnostic_line, DIAGNOSTIC_CLIENT_LIMIT,
-    DIAGNOSTIC_HANDSHAKE_TIMEOUT, DIAGNOSTIC_LEASE,
+    DIAGNOSTIC_CLIENT_LIMIT, DIAGNOSTIC_HANDSHAKE_TIMEOUT, DIAGNOSTIC_LEASE,
+    read_diagnostic_request, write_diagnostic_line,
 };
 use anyhow::Result;
 use std::{collections::VecDeque, sync::{Arc, RwLock}, time::{SystemTime, UNIX_EPOCH}};
@@ -93,7 +94,7 @@ fn is_dpi_control(plain: &[u8]) -> bool {
 
 #[inline(always)]
 #[cfg(feature = "diagnostics")]
-pub(super) fn should_record_dpi(
+pub(in crate::protocol) fn should_record_dpi(
     enabled: bool,
     now_ms: u64,
     payload_counter: &mut u64,
@@ -118,7 +119,7 @@ pub(super) fn should_record_dpi(
 
 #[inline(always)]
 #[cfg(not(feature = "diagnostics"))]
-fn should_record_dpi(
+pub(in crate::protocol) fn should_record_dpi(
     enabled: bool,
     now_ms: u64,
     payload_counter: &mut u64,
@@ -309,4 +310,3 @@ async fn serve_dpi_client(socket: tokio::net::TcpStream) {
         ring.shrink_to_fit();
     }
 }
-

@@ -19,7 +19,7 @@ use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
-        Arc, RwLock,
+        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -75,18 +75,21 @@ mod diagnostics;
 #[path = "metrics.rs"]
 mod metrics;
 
+use diagnostics::{DIAGNOSTIC_REQUEST_MAX_BYTES, read_diagnostic_request, should_record_dpi};
+use metrics::record_crypto_op;
+
+#[allow(unused_imports)]
 pub use diagnostics::{
-    DpiFrame, DPI_BROADCAST, DPI_RING, SyscallsFrame, ThreadCpuFrame, SYSCALLS_BROADCAST,
+    DPI_BROADCAST, DPI_RING, DpiFrame, SYSCALLS_BROADCAST, SyscallsFrame, ThreadCpuFrame,
     dpi_ring_len, hex_and_ascii_dump, record_dpi, record_packet_dpi, run_dpi_server,
     run_syscalls_server,
 };
+#[allow(unused_imports)]
 pub use metrics::{
     ACTIVE_SESSIONS_GAUGE, CRYPTO_OPS_COUNTER, ENGINE_EPOCHS_GAUGE, GLOBAL_IO_COUNTERS,
-    HOT_SESSION_CAPACITY_GAUGE, STREAM_INVENTORY_GAUGE, STREAM_REPAIRS_GAUGE,
-    SYSCALLS_CLIENTS, epoch_snapshot_len,
+    HOT_SESSION_CAPACITY_GAUGE, STREAM_INVENTORY_GAUGE, STREAM_REPAIRS_GAUGE, SYSCALLS_CLIENTS,
+    epoch_snapshot_len,
 };
-use diagnostics::{read_diagnostic_request, should_record_dpi, DIAGNOSTIC_REQUEST_MAX_BYTES};
-use metrics::record_crypto_op;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CredentialAccess {

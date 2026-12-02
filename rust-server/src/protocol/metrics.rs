@@ -1,5 +1,8 @@
 use crate::tokio_io::IoCounters;
-use std::sync::{RwLock, atomic::{AtomicU64, Ordering}};
+use std::sync::{
+    RwLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 pub fn epoch_snapshot_len() -> usize {
     ENGINE_EPOCHS_GAUGE.load(Ordering::Relaxed) as usize
@@ -30,4 +33,3 @@ pub(super) fn record_crypto_op(enabled: bool) {
         let _ = enabled;
     }
 }
-
