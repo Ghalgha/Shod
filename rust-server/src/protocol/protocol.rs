@@ -127,19 +127,24 @@ impl StreamDebugMetrics {
 
     pub fn reset(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
-        self.started_at.store(cached_now(), Ordering::Relaxed);
+        let started_at = if self.active.load(Ordering::Acquire) {
+            cached_now()
+        } else {
+            0
+        };
+        self.started_at.store(started_at, Ordering::Relaxed);
         self.up_bytes.store(0, Ordering::Relaxed);
         self.down_bytes.store(0, Ordering::Relaxed);
         self.up_packets.store(0, Ordering::Relaxed);
         self.down_packets.store(0, Ordering::Relaxed);
     }
 
-    #[cfg(feature = "diagnostics")]
+    #[cfg(feature = "stream-debug")]
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
-    #[cfg(feature = "diagnostics")]
+    #[cfg(feature = "stream-debug")]
     fn publish(&self, up_bytes: u64, down_bytes: u64, up_packets: u64, down_packets: u64) {
         if !self.active.load(Ordering::Acquire) {
             return;
@@ -378,7 +383,7 @@ use password_epoch::PasswordEpochDecision;
 pub use password_epoch::{PasswordEpochSlot, PasswordEpochState};
 pub use replay::ReplayState;
 
-#[cfg(feature = "diagnostics")]
+#[cfg(feature = "stream-debug")]
 struct HotDebug {
     generation: u64,
     up_bytes: u64,
@@ -387,7 +392,7 @@ struct HotDebug {
     down_packets: u64,
 }
 
-#[cfg(feature = "diagnostics")]
+#[cfg(feature = "stream-debug")]
 impl HotDebug {
     fn new(generation: u64) -> Self {
         Self {
@@ -439,7 +444,7 @@ pub(crate) struct HotSession {
     is_srtp: bool,
     pending_tunnel: bool,
     cold: Box<HotSessionCold>,
-    #[cfg(feature = "diagnostics")]
+    #[cfg(feature = "stream-debug")]
     debug: HotDebug,
 }
 
@@ -470,7 +475,7 @@ impl HotSession {
             stream_debug_active,
             wall_now,
         );
-        #[cfg(feature = "diagnostics")]
+        #[cfg(feature = "stream-debug")]
         let debug_generation = public.stream_debug.generation();
         Self {
             id,
@@ -507,21 +512,21 @@ impl HotSession {
                 public,
                 out_key,
             }),
-            #[cfg(feature = "diagnostics")]
+            #[cfg(feature = "stream-debug")]
             debug: HotDebug::new(debug_generation),
         }
     }
 
     #[inline(always)]
     fn record_debug_up(&mut self, bytes: u64, enabled: bool) {
-        #[cfg(feature = "diagnostics")]
+        #[cfg(feature = "stream-debug")]
         {
             if enabled {
                 self.debug.up_bytes = self.debug.up_bytes.saturating_add(bytes);
                 self.debug.up_packets = self.debug.up_packets.saturating_add(1);
             }
         }
-        #[cfg(not(feature = "diagnostics"))]
+        #[cfg(not(feature = "stream-debug"))]
         {
             let _ = (bytes, enabled);
         }
@@ -529,14 +534,14 @@ impl HotSession {
 
     #[inline(always)]
     fn record_debug_down(&mut self, bytes: u64, enabled: bool) {
-        #[cfg(feature = "diagnostics")]
+        #[cfg(feature = "stream-debug")]
         {
             if enabled {
                 self.debug.down_bytes = self.debug.down_bytes.saturating_add(bytes);
                 self.debug.down_packets = self.debug.down_packets.saturating_add(1);
             }
         }
-        #[cfg(not(feature = "diagnostics"))]
+        #[cfg(not(feature = "stream-debug"))]
         {
             let _ = (bytes, enabled);
         }
@@ -571,7 +576,7 @@ impl HotSession {
             .public
             .last_seen
             .store(wall_now, Ordering::Relaxed);
-        #[cfg(feature = "diagnostics")]
+        #[cfg(feature = "stream-debug")]
         {
             let generation = self.cold.public.stream_debug.generation();
             if generation != self.debug.generation {
@@ -586,7 +591,7 @@ impl HotSession {
                 );
             }
         }
-        #[cfg(not(feature = "diagnostics"))]
+        #[cfg(not(feature = "stream-debug"))]
         {
             let _ = debug_enabled;
         }
@@ -2669,16 +2674,22 @@ impl DataplaneLogic for ProtocolEngine {
     fn on_tick<S: PacketOutput>(&mut self, sink: &mut S) {
         self.monotonic_ms = self.started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64 + 1;
         self.wall_now = wall_clock();
-        #[cfg(feature = "diagnostics")]
+        #[cfg(feature = "stream-debug")]
         {
             self.debug_enabled = self.stream_debug_active.load(Ordering::Acquire);
+        }
+        #[cfg(not(feature = "stream-debug"))]
+        {
+            self.debug_enabled = false;
+        }
+        #[cfg(feature = "diagnostics")]
+        {
             self.dpi_enabled = DPI_BROADCAST.receiver_count() != 0;
             self.syscalls_enabled = SYSCALLS_CLIENTS.load(Ordering::Acquire) != 0;
             self.io_metrics_enabled = self.syscalls_enabled;
         }
         #[cfg(not(feature = "diagnostics"))]
         {
-            self.debug_enabled = false;
             self.dpi_enabled = false;
             self.syscalls_enabled = false;
             self.io_metrics_enabled = false;
@@ -5201,5 +5212,41 @@ mod tests {
     #[tokio::test]
     async fn dns_fallback_identifies_yandex_immediately_without_network() {
         assert_eq!(FALLBACK_DNS, "77.88.8.8,77.88.8.1");
+    }
+
+    #[test]
+    fn stream_debug_metrics_reset_starts_a_fresh_measurement_generation() {
+        let active = Arc::new(AtomicBool::new(true));
+        let metrics = StreamDebugMetrics::new(active);
+        let generation = metrics.generation();
+        metrics.up_bytes.store(123, Ordering::Relaxed);
+        metrics.down_bytes.store(456, Ordering::Relaxed);
+        metrics.up_packets.store(7, Ordering::Relaxed);
+        metrics.down_packets.store(8, Ordering::Relaxed);
+
+        metrics.reset();
+
+        let snapshot = metrics.snapshot();
+        assert_eq!(metrics.generation(), generation + 1);
+        assert!(snapshot.active);
+        assert_eq!(snapshot.up_bytes, 0);
+        assert_eq!(snapshot.down_bytes, 0);
+        assert_eq!(snapshot.up_packets, 0);
+        assert_eq!(snapshot.down_packets, 0);
+        assert_ne!(snapshot.started_at, 0);
+    }
+
+    #[test]
+    fn stream_debug_metrics_reset_while_disabled_clears_start_time() {
+        let active = Arc::new(AtomicBool::new(false));
+        let metrics = StreamDebugMetrics::new(active);
+        metrics.up_bytes.store(123, Ordering::Relaxed);
+
+        metrics.reset();
+
+        let snapshot = metrics.snapshot();
+        assert!(!snapshot.active);
+        assert_eq!(snapshot.started_at, 0);
+        assert_eq!(snapshot.up_bytes, 0);
     }
 }

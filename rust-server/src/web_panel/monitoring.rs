@@ -299,6 +299,159 @@ pub(super) struct DpiDiagnosticsQuery {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize, Default)]
+pub(super) struct StreamDebugQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct StreamDebugToggleRequest {
+    active: bool,
+}
+
+struct StreamDebugRow {
+    session_id: u64,
+    started_at: u64,
+    up_bytes: u64,
+    down_bytes: u64,
+    up_packets: u64,
+    down_packets: u64,
+}
+
+pub(super) async fn stream_debug_get(
+    State(state): State<WebState>,
+    Query(query): Query<StreamDebugQuery>,
+) -> impl IntoResponse {
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let active = state.app.stream_debug_active.load(Ordering::Acquire);
+    let mut rows = Vec::with_capacity(state.app.sessions.len());
+    let mut up_bytes = 0u64;
+    let mut down_bytes = 0u64;
+    let mut up_packets = 0u64;
+    let mut down_packets = 0u64;
+
+    for entry in state.app.sessions.iter() {
+        let session = entry.value();
+        let snapshot = session.stream_debug.snapshot();
+        up_bytes = up_bytes.saturating_add(snapshot.up_bytes);
+        down_bytes = down_bytes.saturating_add(snapshot.down_bytes);
+        up_packets = up_packets.saturating_add(snapshot.up_packets);
+        down_packets = down_packets.saturating_add(snapshot.down_packets);
+        rows.push(StreamDebugRow {
+            session_id: session.id,
+            started_at: snapshot.started_at,
+            up_bytes: snapshot.up_bytes,
+            down_bytes: snapshot.down_bytes,
+            up_packets: snapshot.up_packets,
+            down_packets: snapshot.down_packets,
+        });
+    }
+
+    rows.sort_unstable_by(|a, b| {
+        b.up_bytes
+            .saturating_add(b.down_bytes)
+            .cmp(&a.up_bytes.saturating_add(a.down_bytes))
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+    let sessions_total = rows.len();
+    let started_at = rows
+        .iter()
+        .map(|row| row.started_at)
+        .filter(|value| *value != 0)
+        .min()
+        .unwrap_or(0);
+    let sessions: Vec<_> = rows
+        .iter()
+        .take(limit)
+        .map(|row| {
+            serde_json::json!({
+                "session_id": row.session_id,
+                "started_at": row.started_at,
+                "up_bytes": row.up_bytes,
+                "down_bytes": row.down_bytes,
+                "up_packets": row.up_packets,
+                "down_packets": row.down_packets,
+            })
+        })
+        .collect();
+
+    Json(serde_json::json!({
+        "ok": true,
+        "available": cfg!(feature = "stream-debug"),
+        "active": active,
+        "started_at": started_at,
+        "sessions_total": sessions_total,
+        "sessions_returned": sessions.len(),
+        "truncated": sessions_total > sessions.len(),
+        "totals": {
+            "up_bytes": up_bytes,
+            "down_bytes": down_bytes,
+            "up_packets": up_packets,
+            "down_packets": down_packets,
+        },
+        "sessions": sessions,
+    }))
+}
+
+pub(super) async fn stream_debug_toggle(
+    State(state): State<WebState>,
+    Json(request): Json<StreamDebugToggleRequest>,
+) -> Response {
+    if !cfg!(feature = "stream-debug") {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "stream debug is not available in this server build",
+        )
+            .into_response();
+    }
+
+    let was_active = state
+        .app
+        .stream_debug_active
+        .swap(request.active, Ordering::AcqRel);
+    if request.active && !was_active {
+        for entry in state.app.sessions.iter() {
+            entry.value().stream_debug.reset();
+        }
+    }
+    log_event(
+        &state.app,
+        "INFO",
+        "STREAM_DEBUG",
+        if request.active {
+            "Stream diagnostics enabled; counters reset"
+        } else {
+            "Stream diagnostics disabled"
+        },
+    );
+    Json(serde_json::json!({ "ok": true, "active": request.active })).into_response()
+}
+
+pub(super) async fn stream_debug_reset(State(state): State<WebState>) -> Response {
+    if !cfg!(feature = "stream-debug") {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "stream debug is not available in this server build",
+        )
+            .into_response();
+    }
+    for entry in state.app.sessions.iter() {
+        entry.value().stream_debug.reset();
+    }
+    log_event(
+        &state.app,
+        "INFO",
+        "STREAM_DEBUG",
+        "Stream diagnostic counters reset",
+    );
+    Json(serde_json::json!({
+        "ok": true,
+        "active": state.app.stream_debug_active.load(Ordering::Acquire),
+    }))
+    .into_response()
+}
+
 pub(super) async fn api_diagnostics_dpi(
     Query(query): Query<DpiDiagnosticsQuery>,
 ) -> impl IntoResponse {

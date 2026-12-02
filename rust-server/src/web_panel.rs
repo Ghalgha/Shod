@@ -401,6 +401,14 @@ pub async fn run(
     let state = WebState { app: app.clone() };
     let protected = Router::new()
         .route("/api/stats", get(monitoring::stats))
+        .route(
+            "/api/stream-debug",
+            get(monitoring::stream_debug_get).post(monitoring::stream_debug_toggle),
+        )
+        .route(
+            "/api/stream-debug/reset",
+            post(monitoring::stream_debug_reset),
+        )
         .route("/api/memory/trim", post(monitoring::memory_trim))
         .route(
             "/api/settings",

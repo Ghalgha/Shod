@@ -1313,6 +1313,32 @@
                     </div>
                 </div>
             </section>
+            <section class="glass-panel" style="margin-top: 16px; padding: 20px; border-radius: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;">
+                    <div style="min-width: 0;">
+                        <h3 style="margin: 0 0 6px; font-size: 16px; font-weight: 700;">Диагностика потоков</h3>
+                        <p id="streamDebugStatus" style="margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.5;">Загрузка состояния...</p>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 12px;">
+                        <button id="streamDebugResetBtn" class="btn btn-ghost" type="button" onclick="resetStreamDebug()">Сбросить счётчики</button>
+                        <label class="switch" title="Включить сбор счётчиков потоков">
+                            <input type="checkbox" id="streamDebugActiveToggle" onchange="toggleStreamDebugActive()">
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                </div>
+                <div class="dashboard" style="margin-top: 16px;">
+                    <div class="glass-panel stat-card"><div class="stat-label">От клиента</div><div class="stat-value" id="streamDebugUpBytes">0 B</div><div class="stat-sub" id="streamDebugUpPackets">0 пакетов</div></div>
+                    <div class="glass-panel stat-card"><div class="stat-label">К клиенту</div><div class="stat-value" id="streamDebugDownBytes">0 B</div><div class="stat-sub" id="streamDebugDownPackets">0 пакетов</div></div>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 18px 0 10px;">
+                    <strong style="font-size: 13px;">Счётчики по сессиям</strong>
+                    <span id="streamDebugSessionCount" style="font-size: 11px; color: var(--text-muted);">0 сессий</span>
+                </div>
+                <div id="streamDebugSessions" style="display: flex; flex-direction: column; gap: 8px;">
+                    <div style="font-size: 12px; color: var(--text-muted);">Нет данных</div>
+                </div>
+            </section>
         </div>
 
         <div id="clients-section" style="display: none;">
@@ -2511,6 +2537,25 @@
 
             <div class="api-card">
                 <div class="api-card-header">
+                    <span class="api-method get">GET</span>
+                    <span class="api-method post" style="margin-left: -4px;">POST</span>
+                    <span class="api-path">/api/stream-debug</span>
+                    <span class="api-desc">Состояние и управление диагностикой потоков</span>
+                </div>
+                <div class="api-card-body">
+                    <p style="font-size: 12px; color: var(--text-muted);">GET возвращает агрегированные счётчики байтов/пакетов и ограниченный список сессий. POST принимает {"active":true} или {"active":false}; включение начинает новый период измерения.</p>
+                </div>
+            </div>
+            <div class="api-card">
+                <div class="api-card-header">
+                    <span class="api-method post">POST</span>
+                    <span class="api-path">/api/stream-debug/reset</span>
+                    <span class="api-desc">Сброс счётчиков без выключения сбора</span>
+                </div>
+            </div>
+
+            <div class="api-card">
+                <div class="api-card-header">
                     <span class="api-method post">POST</span>
                     <span class="api-path">/api/memory/trim</span>
                     <span class="api-desc">Принудительное освобождение RAM (Trim)</span>
@@ -2861,6 +2906,103 @@
             } catch (e) {
             } finally {
                 statsInFlight = false;
+            }
+        }
+
+        let streamDebugInFlight = false;
+        let streamDebugTogglePending = false;
+        async function loadStreamDebug() {
+            if (streamDebugInFlight || streamDebugTogglePending) return;
+            streamDebugInFlight = true;
+            try {
+                const response = await api("/api/stream-debug?limit=50");
+                if (!response.ok) return;
+                const data = await response.json();
+                const toggle = document.getElementById('streamDebugActiveToggle');
+                const status = document.getElementById('streamDebugStatus');
+                if (toggle) {
+                    toggle.checked = Boolean(data.active);
+                    toggle.disabled = !data.available;
+                }
+                const startedAt = Number(data.started_at) || 0;
+                const startedText = startedAt ? new Date(startedAt * 1000).toLocaleString() : '';
+                if (status) {
+                    if (!data.available) status.textContent = 'Сборка сервера не содержит stream-debug. Обновите серверный бинарный файл.';
+                    else if (data.active) status.textContent = 'Сбор включён' + (startedText ? ' · с ' + startedText : '');
+                    else status.textContent = 'Сбор выключен · сохранены последние значения' + (startedText ? ' · период с ' + startedText : '');
+                }
+                const totals = data.totals || {};
+                document.getElementById('streamDebugUpBytes').textContent = size(Number(totals.up_bytes) || 0);
+                document.getElementById('streamDebugDownBytes').textContent = size(Number(totals.down_bytes) || 0);
+                document.getElementById('streamDebugUpPackets').textContent = compactCounter(totals.up_packets) + ' пакетов';
+                document.getElementById('streamDebugDownPackets').textContent = compactCounter(totals.down_packets) + ' пакетов';
+                document.getElementById('streamDebugSessionCount').textContent = (Number(data.sessions_returned) || 0) + ' из ' + (Number(data.sessions_total) || 0) + ' сессий';
+                const list = document.getElementById('streamDebugSessions');
+                list.replaceChildren();
+                const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+                if (!sessions.length) {
+                    const empty = document.createElement('div');
+                    empty.style.cssText = 'font-size: 12px; color: var(--text-muted);';
+                    empty.textContent = 'Нет активных сессий со счётчиками.';
+                    list.appendChild(empty);
+                } else {
+                    for (const item of sessions) {
+                        const row = document.createElement('div');
+                        row.style.cssText = 'display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;';
+                        const label = document.createElement('span');
+                        label.style.cssText = 'font-size: 12px; font-weight: 600;';
+                        label.textContent = 'Сессия #' + (Number(item.session_id) || 0);
+                        const values = document.createElement('span');
+                        values.style.cssText = 'font-size: 11px; color: var(--text-muted); text-align: right;';
+                        values.textContent = '↑ ' + size(Number(item.up_bytes) || 0) + ' / ' + compactCounter(item.up_packets) + ' пак. · ↓ ' + size(Number(item.down_bytes) || 0) + ' / ' + compactCounter(item.down_packets) + ' пак.';
+                        row.append(label, values);
+                        list.appendChild(row);
+                    }
+                }
+                if (data.truncated) {
+                    const note = document.createElement('div');
+                    note.style.cssText = 'font-size: 11px; color: var(--text-muted);';
+                    note.textContent = 'Показаны сессии с наибольшим объёмом учтённого трафика.';
+                    list.appendChild(note);
+                }
+                const reset = document.getElementById('streamDebugResetBtn');
+                if (reset) reset.disabled = !data.available;
+            } catch (e) {
+            } finally {
+                streamDebugInFlight = false;
+            }
+        }
+
+        async function toggleStreamDebugActive() {
+            const toggle = document.getElementById('streamDebugActiveToggle');
+            if (!toggle || streamDebugTogglePending) return;
+            const active = toggle.checked;
+            streamDebugTogglePending = true;
+            toggle.disabled = true;
+            try {
+                const response = await api("/api/stream-debug", { method: "POST", body: JSON.stringify({ active }) });
+                if (!response.ok) throw new Error('stream debug toggle failed');
+                showToast(active ? 'Диагностика потоков включена' : 'Диагностика потоков выключена');
+            } catch (e) {
+                toggle.checked = !active;
+                showToast('Не удалось изменить состояние диагностики', 'error');
+            } finally {
+                streamDebugTogglePending = false;
+                await loadStreamDebug();
+            }
+        }
+
+        async function resetStreamDebug() {
+            const button = document.getElementById('streamDebugResetBtn');
+            if (button) button.disabled = true;
+            try {
+                const response = await api("/api/stream-debug/reset", { method: "POST" });
+                if (!response.ok) throw new Error('stream debug reset failed');
+                showToast('Счётчики потоков сброшены');
+            } catch (e) {
+                showToast('Не удалось сбросить счётчики потоков', 'error');
+            } finally {
+                await loadStreamDebug();
             }
         }
 
@@ -5081,6 +5223,7 @@
             if (updateIntervalId) clearInterval(updateIntervalId);
             updateIntervalId = setInterval(() => {
                 loadStats();
+                if (document.getElementById('monitoring-section').style.display !== 'none') loadStreamDebug();
                 if (document.getElementById('clients-section').style.display !== 'none' && Date.now() >= nextClientsRefreshAt) {
                     loadClients();
                     nextClientsRefreshAt = Date.now() + 30000;
@@ -5112,7 +5255,7 @@
         const dlBtn = document.getElementById('downloadLogBtn');
         if (dlBtn) dlBtn.href = (basePath || '') + '/api/logs/download';
         updateApiDocsPaths();
-        loadStats(); loadSettings(); if (savedTab === 'clients') { loadClients(); } if (savedTab === 'logs') { loadLogs(); }
+        loadStats(); loadStreamDebug(); loadSettings(); if (savedTab === 'clients') { loadClients(); } if (savedTab === 'logs') { loadLogs(); }
 
         const savedInterval = parseInt(localStorage.getItem('shod-update-interval'), 10) || 3000;
         const selectElem = document.getElementById('updateIntervalSelect');

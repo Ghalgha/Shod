@@ -10,8 +10,9 @@ name = "shod"
 path = "src/main.rs"
 
 [features]
-default = []
-diagnostics = []
+default = ["stream-debug"]
+diagnostics = ["stream-debug"]
+stream-debug = []
 
 [dependencies]
 aes = "0.9.2"
