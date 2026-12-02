@@ -2,6 +2,7 @@ mod common;
 mod dpi;
 mod syscalls;
 
+#[cfg(test)]
 pub(super) use common::{DIAGNOSTIC_REQUEST_MAX_BYTES, read_diagnostic_request};
 pub(super) use dpi::should_record_dpi;
 pub use dpi::{
