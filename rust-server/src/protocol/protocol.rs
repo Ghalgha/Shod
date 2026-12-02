@@ -24,9 +24,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{
-    OwnedMutexGuard, RwLockReadGuard, RwLockWriteGuard, Semaphore, mpsc, oneshot,
-};
+use tokio::sync::{OwnedMutexGuard, RwLockReadGuard, RwLockWriteGuard, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 type Aes128Ctr128BE = ctr::Ctr128BE<aes::Aes128>;
