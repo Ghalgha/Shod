@@ -1,9 +1,9 @@
 # Проверенная карта зависимостей и декомпозиции protocol.rs
 
-> Статус: `ReplayState`, `PasswordEpochState`/`PasswordEpochSlot`, Diagnostics/metrics и чистая логика stream inventory/repair выделены. Stream inventory/repair прошёл CI №1043 на точном HEAD `7f770b3abdde57427b3a370b11612a8b4540f26f` (все 9 заданий успешны). Известный пробел producer для `SYSCALLS_BROADCAST` и ограничения stream orchestration сохранены в карте как отдельные функциональные вопросы, а не скрыты статусом структурного переноса. Этот документ не разрешает изменения исходного кода.
+> Статус: `ReplayState`, `PasswordEpochState`/`PasswordEpochSlot`, Diagnostics/metrics и чистая логика stream inventory/repair выделены. Stream inventory/repair прошёл CI №1043; подключение StreamDebugMetrics прошло CI №1044 на точном кодовом SHA `5c0989db99554c7a3f157aaba175e102c561cde7` (все 9 заданий успешны). Известный пробел producer для `SYSCALLS_BROADCAST` и ограничения stream orchestration сохранены в карте как отдельные функциональные вопросы, а не скрыты статусом структурного переноса. Этот документ не разрешает изменения исходного кода.
 >
 > Проверенная ветка: `migration/phase-1-foundation`.
-> Проверенный текущий `rust-server/src/protocol/protocol.rs` на HEAD `7f770b3abdde57427b3a370b11612a8b4540f26f`: blob SHA `1f0f1955b6fc0abd8971446f021fe5e8476fb0d0`, 5 206 строк. Исторический snapshot PasswordEpoch приведён в §12.4.
+> Проверенный `rust-server/src/protocol/protocol.rs` на code commit `5c0989db99554c7a3f157aaba175e102c561cde7`: blob SHA `2b06577e7cb02a81b8bf181b84e69a8facd19cbb`, 5 253 строки. Исторический snapshot PasswordEpoch приведён в §12.4.
 > Проверенный `rust-server/src/protocol/replay.rs`: blob SHA `baccdcc7f2fb2c39558db24b77c1d6455d2ef9c4`, 284 строки. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в этом модуле.
 > Проверенный `rust-server/src/protocol/password_epoch.rs`: blob SHA `8dd5d051f626e5d011493ea7aa13f3f6fcf691a9`, 159 строк. Здесь находятся `PasswordEpochDecision`, `PasswordEpochSlot`, `PasswordEpochState` и четыре связанных unit tests.
 > Проверенный `rust-server/src/main.rs`: blob SHA `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, 1 775 строк.
@@ -14,7 +14,10 @@
 > - `rust-server/src/protocol/diagnostics/syscalls.rs`: `a43151b9412a808ba5414347321c42f99e23db34`, 151 строка.
 > - `rust-server/src/protocol/metrics.rs`: `b78dbedeb0b96e0a39c5eb49161bb2b941b862ca`, 36 строк.
 > - `rust-server/src/protocol/stream.rs`: `9097f63cdc682a162ba853979ac31845ce0ed852`, 260 строк; содержит `StreamIdentity`, `StreamInventory`, `StreamRepairRound`, stream payload encoder и шесть профильных unit tests.
-> - Внешний потребитель метрик/DPI: `rust-server/src/web_panel/monitoring.rs`: `7afef16ee91c331f1eb184a173dedd8222d19324`, 387 строк.
+> - Внешний потребитель метрик/DPI: `rust-server/src/web_panel/monitoring.rs`: `a6f8cf2070095f92cb8c863b67f31a9d7970ad4c`, 540 строк; добавлены stream-debug GET/toggle/reset handlers.
+> - `rust-server/src/web_panel.rs`: `683c0c50697807180a83ec1ee1561a3bb16d4f1a`, 1 029 строк; stream-debug routes находятся в protected router.
+> - `rust-server/src/web_panel/assets/panel.html`: `84de30b9534041838c00194fff246a4365df3a8a`, 5 357 строк; добавлен интерфейс и polling stream-debug.
+> - `rust-server/Cargo.toml`: `a5e8a1de2bd2543776171af4041b9b54c84a5487`, 69 строк; default feature `stream-debug`.
 > - `rust-server/src/main.rs` запускает оба listener и использует `DpiFrame`; SHA указан выше.
 > Проверенные внешние зависимости ядра:
 > - `rust-server/src/dataplane/dataplane.rs`: `4a058710c07a2f41ca1a6ee8a0fc415279a1efdb`, 500 строк.
@@ -933,32 +936,36 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 
 
-### 9.13. StreamDebugMetrics: неактивный диагностический путь
+### 9.13. StreamDebugMetrics: подключённый серверный сбор и web consumer
 
-Повторный поиск выполнен на HEAD `7f770b3abdde57427b3a370b11612a8b4540f26f` по всем 31 Rust-файлу `rust-server/src/**/*.rs`; дополнительно проверены все 33 Rust-файла `rust-client/src/**/*.rs` и конкретные Android parser/call-site файлы.
+Повторная проверка выполнена на кодовом commit `5c0989db99554c7a3f157aaba175e102c561cde7`, CI run `46968655228` (№1044), ветка `migration/phase-1-foundation`.
 
-Серверный путь:
-- `main.rs`: `App.stream_debug_active` объявлен и инициализируется как `Arc<AtomicBool>::new(false)`; других ссылок на флаг в этом файле нет.
-- `protocol.rs`: флаг клонируется в `ProtocolEngine` и читается в `on_tick`. Поиск по всем 31 server Rust files не обнаружил записи `true` через `store`, `swap`, `fetch_update` или иной setter. В текущем серверном коде штатный путь не включает `debug_enabled`.
-- `StreamDebugMetrics`, `StreamDebugSnapshot` и `Session.stream_debug` используются только внутри `protocol.rs`. В остальных server Rust files нет references к этим типам/полю, snapshot reader или reset caller.
-- `generation()` и `publish()` вызываются только под `cfg(feature = "diagnostics")`; `snapshot()` и `reset()` не имеют найденных production callers. `publish()` дополнительно проверяет тот же неактивный atomic flag.
-- В проверенном server Rust scope не найдено сериализации `StreamDebugSnapshot`, endpoint или consumer в `web_panel`. Поэтому даже включение флага само по себе не доказывает наличие внешнего пути чтения counters.
+Сквозной путь:
+- `rust-server/Cargo.toml`: default features теперь включают только `stream-debug`; feature `diagnostics` включает `stream-debug` как зависимость. Поэтому стандартная серверная сборка содержит stream counters, но не включает DPI/syscalls diagnostics, которые по-прежнему gated отдельно через `diagnostics`.
+- `App.stream_debug_active` остаётся выключенным при старте (`false)); тот же `Arc<AtomicBool>` передаётся в engine factory, `ProtocolEngine`, `HotSession` и публичный `Session`.
+- При `stream-debug` dataplane хранит локальные счётчики в `HotDebug`. Uplink учитывается в трёх фактических успешных путях передачи/приёма; downlink — после успешной отправки пакета/всех его фрагментов. Байты и пакеты накапливаются отдельно по направлениям.
+- `ProtocolEngine::on_tick` обновляет `debug_enabled` из общего atomic flag. На maintenance publication `HotSession::publish_counters` передаёт значения в `Session.stream_debug`; удаляемая hot-сессия также публикует финальные counters. Это не синхронный per-packet API: web snapshot может отставать до следующего dataplane publication tick.
+- Поколение `StreamDebugMetrics` позволяет сбросить локальные dataplane counters без блокировки hot path. Включение через API делает reset только при переходе disabled → enabled; выключение останавливает новые increments, сохраняя последние опубликованные значения в памяти процесса. Отдельный reset очищает значения, не меняя active state. При старте процесса значения не восстанавливаются из постоянного хранилища.
+- `web_panel.rs` добавляет GET/POST `/api/stream-debug` и POST `/api/stream-debug/reset` в защищённый router. GET агрегирует опубликованные public-session counters, ограничивает выдачу 1–200 сессиями и сортирует по суммарному трафику. POST управляет active flag; reset увеличивает generation у текущих public sessions.
+- `web_panel/assets/panel.html` содержит переключатель, агрегаты, список сессий и периодическое обновление при открытом разделе мониторинга. Запрос UI ограничен 50 сессиями.
+- `cfg!(feature = "stream-debug")` передаётся в API как `available`; сборка без feature корректно сообщает недоступность и отклоняет операции управления статусом 503.
 
-Отдельный клиентский поток, который нельзя путать с серверным `StreamDebugMetrics`:
-- `rust-client/src/diagnostics/stream_diagnostics.rs` объявляет самостоятельный `StreamDiagnostics` и пишет локальные структурированные log lines с префиксом `__Shod_STREAM__|` через `log_error!`. Его используют `rust-client/src/session/session.rs` и `rust-client/src/transport/turn/turn.rs`.
-- Android `StreamDiagnosticParser` разбирает именно этот префикс; `TunnelManager` направляет такие строки в журнал приложения.
-- Этот поток передаёт локальные события клиента о стадиях TURN/DTLS и не читает `StreamDebugMetrics`, `StreamDebugSnapshot` или server-side counters. Совпадение слова Stream в названиях не означает общей реализации или контракта.
+Проверки поведения и границы:
+- Добавлены unit tests `stream_debug_metrics_reset_starts_a_fresh_measurement_generation` и `stream_debug_metrics_reset_while_disabled_clears_start_time`; они проверяют generation, очистку counters и состояние start timestamp.
+- Кодовая сверка подтвердила реальные packet-path callers `record_debug_up/down`, dataplane publication, маршруты и web consumer. CI подтверждает форматирование, Clippy, server tests, клиентские проверки и сборки платформ; live end-to-end проверка на работающем сервере этим не подтверждена.
+- API и UI находятся в защищённой части панели; отдельный публичный unauthenticated route не добавлялся.
+- Список сессий строится по `App.sessions`, то есть по публичной проекции, а не напрямую по внутреннему Slab dataplane. Публикация counters идёт по maintenance tick; эти значения не следует трактовать как атомарный packet-by-packet snapshot.
+- Клиентский `StreamDiagnostics` и Android parser остаются отдельным локальным журналом TURN/DTLS и не являются consumer этого server-side metrics API.
 
-Проверенные исходники и SHA:
-- `rust-server/src/main.rs`: `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`.
-- `rust-server/src/protocol/protocol.rs`: `1f0f1955b6fc0abd8971446f021fe5e8476fb0d0`.
-- `rust-client/src/diagnostics/stream_diagnostics.rs`: `5420141d5b413c8f0c27d35ab661604bccc52633`.
-- `rust-client/src/session/session.rs`: `5fcd9b9475f5570817a019a05a181cd456b817d2`.
-- `rust-client/src/transport/turn/turn.rs`: `1427b7f0c763b1a2f55fad8508102f1a5b7eaa51`.
-- `app/src/main/java/com/shod/client/vpn/diagnostics/StreamDiagnosticParser.kt`: `ebbc9b78e25e543651044791cd88ce69ebbb6410`.
-- `app/src/main/java/com/shod/client/TunnelManager.kt`: `f90fb99643f113c1346cebc45f70d66f3b458127`.
+Проверенные исходники на указанном commit:
+- `rust-server/src/protocol/protocol.rs`: blob SHA `2b06577e7cb02a81b8bf181b84e69a8facd19cbb`, 5 253 строки.
+- `rust-server/src/web_panel/monitoring.rs`: blob SHA `a6f8cf2070095f92cb8c863b67f31a9d7970ad4c`, 540 строк.
+- `rust-server/src/web_panel.rs`: blob SHA `683c0c50697807180a83ec1ee1561a3bb16d4f1a`, 1 029 строк.
+- `rust-server/src/web_panel/assets/panel.html`: blob SHA `84de30b9534041838c00194fff246a4365df3a8a`, 5 357 строк.
+- `rust-server/Cargo.toml`: blob SHA `a5e8a1de2bd2543776171af4041b9b54c84a5487`, 69 строк.
+- `rust-server/src/main.rs` не менялся в этом commit; инициализация `stream_debug_active = false` остаётся прежней.
 
-Это подтверждает неактивный/незавершённый server-side stream-debug путь в текущем исходном дереве. Клиентский диагностический журнал работает отдельно. Не переносить и не удалять `StreamDebugMetrics` в рамках stream inventory/repair; его дальнейшая судьба — отдельная задача: либо удалить неиспользуемый серверный механизм, либо определить реальный setter, transport/API и consumer. Никакой из этих вариантов пока не реализован.
+**Статус:** StreamDebugMetrics подключён к dataplane, защищённому API и web-панели. Реализация прошла CI №1044 на точном кодовом SHA. Live runtime/E2E-проверка не заявляется.
 
  
 ### 9.14. Process-static gauges и restart baseline
@@ -1378,3 +1385,26 @@ ProtocolEngine в protocol.rs:
 5. `test_stream_descriptor_tracking_and_no_leak_on_reconnect_and_teardown` проверяет RouteTable, а `test_bootstrap_effective_workers_prevents_phantom_max_repair` — синтетическую модель, не production inventory builder.
 
 **Статус:** структурный перенос stream inventory/repair завершён и прошёл CI №1043. Поведение orchestration, очередей, таймеров, wire protocol и клиентской стороны не изменялось. Следующая отдельная тема — аудит `StreamDebugMetrics` и его реальных consumers; она не включена в завершённый этап и не изменялась.
+
+
+### 12.8. StreamDebugMetrics — сквозное подключение завершено
+
+**Кодовый commit:** `5c0989db99554c7a3f157aaba175e102c561cde7`. **CI №1044 / run `46968655228`:** все 9 заданий завершились успешно на точном SHA этого commit.
+
+Выполнено:
+- Сборка по умолчанию включает отдельную feature `stream-debug`; `diagnostics` зависит от неё, но не включается автоматически. DPI/syscalls diagnostics не активируются этим изменением.
+- Dataplane считает только успешный uplink/downlink, отдельно байты и пакеты, публикует per-session значения в публичные Session snapshots.
+- Защищённые API endpoints: GET/POST `/api/stream-debug`, POST `/api/stream-debug/reset`.
+- Веб-панель отображает общий трафик, пакеты и top sessions, управляет включением/выключением и сбросом.
+- Два unit tests проверяют reset generation и reset при выключенном сборе.
+
+**Source manifest на code commit:**
+- `rust-server/src/protocol/protocol.rs`: `2b06577e7cb02a81b8bf181b84e69a8facd19cbb`.
+- `rust-server/src/web_panel/monitoring.rs`: `a6f8cf2070095f92cb8c863b67f31a9d7970ad4c`.
+- `rust-server/src/web_panel.rs`: `683c0c50697807180a83ec1ee1561a3bb16d4f1a`.
+- `rust-server/src/web_panel/assets/panel.html`: `84de30b9534041838c00194fff246a4365df3a8a`.
+- `rust-server/Cargo.toml`: `a5e8a1de2bd2543776171af4041b9b54c84a5487`.
+
+**Ограничения:** counters хранятся только в памяти процесса; API читает публичную проекцию сессий, а публикация dataplane выполняется на maintenance tick, не синхронно с каждым пакетом. CI не заменяет live E2E-проверку на развёрнутом сервере; такая проверка не выполнялась.
+
+**Статус:** сквозное подключение завершено и CI подтверждён; следующий шаг — отдельный аудит оставшихся частей `protocol.rs`, без изменения кода до явного разрешения.
