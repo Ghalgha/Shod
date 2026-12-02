@@ -82,7 +82,7 @@ impl ReplayState {
 #[cfg(test)]
 mod tests {
     use super::ReplayState;
-    use rand::{rngs::SmallRng, Rng, SeedableRng};
+    use rand::{Rng, SeedableRng, rngs::SmallRng};
     use std::collections::HashSet;
 
     #[test]
@@ -232,8 +232,7 @@ mod tests {
                 return false;
             }
 
-            self.seen
-                .insert(self.highest_ext - i64::from(behind))
+            self.seen.insert(self.highest_ext - i64::from(behind))
         }
     }
 
@@ -261,12 +260,8 @@ mod tests {
                     rng.gen_range(0..=u16::MAX)
                 } else {
                     match rng.gen_range(0..100) {
-                        0..=49 => reference
-                            .highest_seq
-                            .wrapping_add(rng.gen_range(1..=32767)),
-                        50..=69 => reference
-                            .highest_seq
-                            .wrapping_sub(rng.gen_range(0..=16383)),
+                        0..=49 => reference.highest_seq.wrapping_add(rng.gen_range(1..=32767)),
+                        50..=69 => reference.highest_seq.wrapping_sub(rng.gen_range(0..=16383)),
                         70..=79 => reference
                             .highest_seq
                             .wrapping_sub(rng.gen_range(16384..=32768)),
@@ -286,4 +281,3 @@ mod tests {
         }
     }
 }
-
