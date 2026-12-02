@@ -3,7 +3,23 @@ name: CI
 on:
   push:
     branches: [main, migration/phase-1-foundation]
+    paths-ignore:
+      - '**/*.md'
+      - '**/*.mdx'
+      - '**/*.rst'
+      - '**/*.txt'
+      - '**/*.adoc'
+      - 'docs/**'
+      - '**/docs/**'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - '**/*.mdx'
+      - '**/*.rst'
+      - '**/*.txt'
+      - '**/*.adoc'
+      - 'docs/**'
+      - '**/docs/**'
   workflow_dispatch:
 
 permissions:
