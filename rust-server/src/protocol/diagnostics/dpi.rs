@@ -4,7 +4,11 @@ use super::common::{
     read_diagnostic_request, write_diagnostic_line,
 };
 use anyhow::Result;
-use std::{collections::VecDeque, sync::{Arc, RwLock}, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, RwLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::Semaphore;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
