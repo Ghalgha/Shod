@@ -6,9 +6,7 @@ pub(super) const DIAGNOSTIC_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3)
 pub(super) const DIAGNOSTIC_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const DIAGNOSTIC_LEASE: Duration = Duration::from_secs(5 * 60);
 
-pub(super) async fn read_diagnostic_request<R>(
-    reader: &mut R,
-) -> std::io::Result<Option<String>>
+pub(super) async fn read_diagnostic_request<R>(reader: &mut R) -> std::io::Result<Option<String>>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
