@@ -71,9 +71,11 @@ jobs:
       - name: Install cargo-zigbuild
         run: |
           echo "$HOME/.cargo-tools/cargo-zigbuild/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo-tools/cargo-zigbuild/bin:$PATH"
           if [ ! -x "$HOME/.cargo-tools/cargo-zigbuild/bin/cargo-zigbuild" ]; then
             cargo install cargo-zigbuild --version 0.24.1 --locked --root "$HOME/.cargo-tools/cargo-zigbuild"
           fi
+          command -v cargo-zigbuild
           cargo zigbuild --help >/dev/null
 
       - name: Save cargo-zigbuild cache
