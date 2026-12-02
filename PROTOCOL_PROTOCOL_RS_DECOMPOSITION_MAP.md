@@ -1,10 +1,11 @@
 # Проверенная карта зависимостей и декомпозиции protocol.rs
 
-> Статус: аналитический документ. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в `protocol/replay.rs`; перенос тестов завершён. Остальные части `protocol.rs` ещё не декомпозированы. Этот документ не разрешает дальнейшие изменения кода.
+> Статус: аналитический документ. `ReplayState` и `PasswordEpochState`/`PasswordEpochSlot` выделены в отдельные модули; связанные unit tests перенесены. Остальные части `protocol.rs` ещё не декомпозированы. Этот документ не разрешает дальнейшие изменения кода.
 >
 > Проверенная ветка: `migration/phase-1-foundation`.
-> Проверенный `rust-server/src/protocol/protocol.rs`: blob SHA `0a40f32ade198941e685800ba27ed19f74436a03`, 6 129 строк.
-> Проверенный `rust-server/src/protocol/replay.rs`: blob SHA `baccdcc7f2fb2c39558db24b77c1d6455d2ef9c4`, 283 строки. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в этом модуле.
+> Проверенный `rust-server/src/protocol/protocol.rs`: blob SHA `e20a1bb0626d3b81823144c3b1b21eaba0ae0d9e`, 5 985 строк.
+> Проверенный `rust-server/src/protocol/replay.rs`: blob SHA `baccdcc7f2fb2c39558db24b77c1d6455d2ef9c4`, 284 строки. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в этом модуле.
+> Проверенный `rust-server/src/protocol/password_epoch.rs`: blob SHA `8dd5d051f626e5d011493ea7aa13f3f6fcf691a9`, 159 строк. Здесь находятся `PasswordEpochDecision`, `PasswordEpochSlot`, `PasswordEpochState` и четыре связанных unit tests.
 > Проверенный `rust-server/src/main.rs`: blob SHA `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, 1 775 строк.
 > Проверенные внешние зависимости ядра:
 > - `rust-server/src/dataplane/dataplane.rs`: `4a058710c07a2f41ca1a6ee8a0fc415279a1efdb`, 500 строк.
@@ -1100,7 +1101,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 ### 12.2. Последовательность модулей
 
 1. **ReplayState → protocol/replay.rs — полностью выполнено.** Реализация, восемь replay-specific unit tests и helper `ReplayReference` перенесены; CI прошёл. Подробности и оставшиеся characterization-вопросы — §12.3 и §12.4.
-2. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить существующий путь типов через re-export. Оставить lock_password_epoch и helpers, зависящие от App/DB, в control plane. Не объединять с engine-owned EpochValue cache.
+2. **PasswordEpochState/PasswordEpochSlot → `protocol/password_epoch.rs` — полностью выполнено.** Перенесены типы, `PasswordEpochDecision` и четыре связанных unit tests; публичные пути типов сохранены через re-export. `lock_password_epoch` и helpers, зависящие от App/DB, остались в родительском control plane. Engine-owned `EpochValue` не объединялся с control-plane epochs. CI после исправления неиспользуемого импорта и rustfmt прошёл успешно.
 3. **Diagnostics.** Разделить listeners, wire frame types, metrics и TUNCONF helpers по фактическому ownership. Не перемещать старый диапазон 77–608 одним блоком. До отдельного изменения функциональности сохранить установленный факт: в проверенном scope consumer SYSCALLS_BROADCAST найден, publisher не найден.
 4. **Stream inventory/repair.** Выделять чистые типы/алгоритмы отдельно от orchestration, которая изменяет HotSession, RouteTable и отправляет ControlEvent/ProtocolCommand. Сохранить identity key password + generation + salt, cadence, retry/expiry и queue failure semantics.
 5. **Control-plane handlers.** Разделять GETCONF, GETWORKERS и DISCONNECT только после фиксации их sequence diagrams, lock order, DB scopes, credentials semantics и enqueue failure paths. Не менять auth policy или транзакционность.
@@ -1132,7 +1133,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Этап переноса ReplayState и связанных тестов завершён. Описанное в §9.3 ограничение 16-битного sequence без ROC/extended packet index остаётся отдельным вопросом поведения протокола и не изменялось в рамках декомпозиции.
 
-### 12.4. Проверки и оставшиеся characterization-вопросы
+### 12.5. Проверки и оставшиеся characterization-вопросы
 
 Проверки ReplayState после переноса выполнены автоматическим CI. Отдельные characterization-вопросы, не являющиеся частью механического переноса:
 - отдельно зафиксировать поведение при старом пакете, отстающем более чем на 32 768 значений (например, `50000 → 10000` при очищенном bitmap slot);
@@ -1141,17 +1142,34 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Общие runtime integration tests из §11 обязательны на соответствующих этапах §12.2. Они не были обязательным предварительным условием для изолированного извлечения реализации ReplayState, но остаются обязательными для будущих этапов, затрагивающих runtime/lifecycle boundaries.
 
-## 13. Вывод и критерий готовности
+### 12.4. Завершённый этап: PasswordEpochState/PasswordEpochSlot
 
-**Документ актуализирован как карта текущего состояния и руководство для следующих этапов декомпозиции.** В нём зафиксированы:
-- актуальные SHA и размеры `protocol.rs` и `protocol/replay.rs`;
+**Итоговый source snapshot после переноса и исправлений CI:**
+- `rust-server/src/protocol/protocol.rs`: SHA `e20a1bb0626d3b81823144c3b1b21eaba0ae0d9e`, 5 985 строк.
+- `rust-server/src/protocol/password_epoch.rs`: SHA `8dd5d051f626e5d011493ea7aa13f3f6fcf691a9`, 159 строк.
+
+**Что перенесено:**
+- `PasswordEpochDecision`, `PasswordEpochSlot` и `PasswordEpochState` находятся в `password_epoch.rs`;
+- четыре связанных unit tests перенесены вместе с типами;
+- существующие внешние пути `protocol::PasswordEpochSlot` и `protocol::PasswordEpochState` сохранены через `pub use`;
+- `lock_password_epoch`, `lock_existing_password_epoch` и `session_is_retired_by_epoch`, зависящие от `App` и control-plane состояния, остались в `protocol.rs`;
+- engine-owned `EpochValue` не объединялся с control-plane password epoch state.
+
+**Проверка результата:**
+- CI после удаления неиспользуемого `Mutex` и исправления форматирования прошёл успешно (результат подтверждён пользователем);
+- SHA и размеры модулей сверены с текущей веткой.
+
+Этап PasswordEpoch завершён. Следующий этап по карте — Diagnostics. Перед изменением кода требуется отдельное разрешение пользователя; сначала нужно актуализировать source manifest и проверить фактическое ownership диагностических listeners, wire frame types, metrics и TUNCONF helpers.
+
+### 12.5. Проверки и оставшиеся characterization-вопросы
+- актуальные SHA и размеры `protocol.rs`, `protocol/replay.rs` и `protocol/password_epoch.rs`;
 - пересчитанная карта диапазонов `protocol.rs`;
-- фактическое состояние извлечения ReplayState;
-- актуальный инвентарь из 46 тестовых функций;
+- фактическое состояние извлечения ReplayState и PasswordEpoch;
+- актуальный инвентарь тестовых функций;
 - завершённый перенос replay-specific tests;
 - границы ownership, runtime, queues, shutdown и известные integration gaps.
 
-Первый этап декомпозиции ReplayState завершён: реализация и все восемь связанных unit tests находятся в `replay.rs`; автоматический CI после исправлений форматирования и установки `cargo-zigbuild` прошёл успешно. Отдельно сохраняется известное ограничение 16-битного sequence без ROC/extended packet index, описанное в §9.3; его устранение не входит в структурный перенос. Следующий этап — выделение control-plane `PasswordEpochState`/`PasswordEpochSlot` в отдельный модуль.
+Два этапа декомпозиции завершены: ReplayState и PasswordEpochState/PasswordEpochSlot выделены вместе со связанными unit tests; CI после каждого этапа прошёл успешно. Известное ограничение 16-битного sequence без ROC/extended packet index, описанное в §9.3, не изменялось. Следующий этап — Diagnostics; изменения исходного кода требуют отдельного разрешения пользователя.
 
 Ограничения остаются обязательными:
 1. Не менять код, тесты, workflow или поведение без отдельного разрешения пользователя.
