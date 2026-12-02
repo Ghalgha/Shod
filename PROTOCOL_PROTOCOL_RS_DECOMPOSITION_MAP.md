@@ -84,7 +84,7 @@ main.rs / App
 | Session ID index | `ProtocolEngine.by_id` | Dataplane-owned | Согласованность с insert/remove |
 | Tunnel routes | `ProtocolEngine.routes` | Dataplane-owned | Замена endpoint по `registration_id` или `worker_id`; fallback при удалении; обновление slot после compaction; при невалидном новом IP `activate_tunnel()` снимает старый маршрут, но оставляет прежние `tunnel_ip`/`registration_id` в сессии |
 | DTLS state | `dtls_handshakes`, `dtls_negotiated` | Dataplane-owned maps | Разные 10-секундные TTL: handshake timestamp обновляется входящими DTLS-пакетами (idle TTL), negotiated timestamp после создания не обновляется (TTL от вставки); каждая map ограничена 1 024 ключами с вытеснением записи с минимальным timestamp; negotiated fallback может занимать два ключа (`peer + local_ip` и `peer + None`) |
-| Replay/output state | `HotSession.replay`, `HotSession.output` (`ReplayState`, `OutState`) | Состояние dataplane для каждой сессии | Входящее окно защиты от повторов: 16 384 позиции последовательности с учётом циклического перехода `u16`; дубликаты и пакеты, отстающие на 16 384 позиции или более, отклоняются. Исходящее состояние: случайные начальные SSRC, sequence, timestamp и transport sequence; RTP timestamp вычисляется по прошедшему времени (PT 111: шаг 20 мс / 960 ticks; для других payload type — настроенная частота clock rate); sequence и transport counters увеличиваются при построении пакета до окончательной проверки длины выходного буфера |
+| Replay/output state | `HotSession.replay`, `HotSession.output` (`ReplayState`, `OutState`) | Состояние dataplane для каждой сессии | Входящее окно защиты от повторов: 16 384 позиции по 16-битному sequence с циклическим переходом `u16`; внутри текущего цикла дубликаты и пакеты, отстающие на 16 384 позиции или более, отклоняются. `ReplayState` не хранит ROC/расширенный индекс пакета: после полного цикла в 65 536 значений тот же sequence может быть принят снова после очистки bitmap, поэтому старый аутентичный пакет с повторно использованным sequence неотличим от нового на уровне этого состояния (см. §9.3). Исходящее состояние: случайные начальные SSRC, sequence, timestamp и transport sequence; RTP timestamp вычисляется по прошедшему времени (PT 111: шаг 20 мс / 960 ticks; для других payload type — настроенная частота clock rate); sequence и transport counters увеличиваются при построении пакета до окончательной проверки длины выходного буфера |
 | Stream repair/inventory | `ProtocolEngine.stream_inventory: HashMap<StreamIdentity, StreamInventory>`, `stream_repairs: HashMap<StreamIdentity, StreamRepairRound>`, временные `stream_actions` и scratch buffers | Dataplane-owned; пересборка и reconcile выполняются в `on_tick` | Ключ изоляции — точная тройка password + generation_id + session_salt. В inventory учитываются только зарегистрированные сессии с `desired_count` от 1 до 100 и допустимым `worker_id`; desired count берётся у сессии с наибольшим ID, carrier list ограничен 3 сессиями. Rebuild выполняется при dirty-флаге или resync через 60 s; reconcile — каждые 3 s. Repair начинается после grace 30 s, повторяется/эскалирует не чаще раза в 60 s; sequence меняется при изменении набора missing workers и при эскалации. После восстановления отправляется ALIVE дважды с интервалом 10 s. Активные orphan rounds удаляются после 60 s отсутствия identity; неактивные orphan rounds этим TTL не удаляются и могут оставаться в `stream_repairs` неограниченно (см. §9.12). `UpdateDesiredStreams` обновляет desired count, но не выставляет dirty-флаг, поэтому inventory может не увидеть новое значение до периодического 60-секундного resync; создание/удаление сессии, активация tunnel, обновление epoch и compaction выставляют dirty-флаг |
 | Public sessions | `App.sessions: DashMap<u64, Arc<Session>>`; `Session` содержит immutable `id/address/password/created_at/is_srtp`, atomics `generation_id`, `worker_id`, `desired_stream_count`, `last_seen`, counters, `handshake_done`, `has_tunnel`, mutex-поля `session_salt` и `tunnel_ip`, `StreamDebugMetrics`, `CancellationToken` | Control plane владеет реестром; dataplane создаёт публичный `Arc<Session>` внутри `HotSessionCold` и публикует его событиями `SessionCreated`/`SessionClosed` через bounded `mpsc` (capacity 1 024); control loop вставляет/удаляет записи. Поля epoch/tunnel/counters могут обновляться напрямую из dataplane или control handlers | Это отдельная проекция `ProtocolEngine.sessions`, а не единый атомарный реестр. Отправка событий использует `try_send`, поэтому при заполненной очереди события создания/закрытия могут теряться. При `SessionCreated` существующая запись с тем же ID удаляется и её token отменяется; вставка выполняется только при лимите `MAX_ACTIVE_SESSIONS + 256`. При закрытии удаление условно по ID. Janitor раз в 5 s удаляет stale public sessions (setup idle 30 s, authenticated 2 min) и при переполнении сначала вытесняет неактивные tunnel-сессии; он также отправляет `DropSession`, но ошибки enqueue игнорируются. `last_seen` обновляется при публикации dataplane counters, не каждым входящим пакетом напрямую. `cancel_token` отменяется при удалении/очистке, но отмена и удаление public entry не гарантируют синхронное удаление hot session. `password` остаётся неизменным, тогда как `generation_id` и `session_salt` обновляются отдельно; traffic accounting читает public password |
 | Password epochs | Control plane: `App.password_epochs: DashMap<String, Arc<PasswordEpochSlot>>` хранит `PasswordEpochState { generation_id, session_salt }`; dataplane: отдельная `ProtocolEngine.epochs: HashMap<String, EpochValue>` хранит только `last_seen_ms` | Control-plane slot: per-password Tokio Mutex и `AtomicU64 last_used_ms`; dataplane map принадлежит engine и обновляется `SetAuthoritativeEpoch` | Это два разных представления, а не одна общая таблица. `lock_password_epoch()` создаёт slot при необходимости, сериализует изменения одного пароля и после ожидания mutex проверяет, что slot всё ещё текущий. Control-plane sweeper работает каждые 5 min и удаляет slot после 1 h idle только при отсутствии public `Session` с этим паролем. Dataplane sweep также выполняется каждые 5 min; его запись сохраняется, пока есть hot session с паролем, иначе истекает через 1 h idle. `UpdateEpoch` меняет identity конкретной hot session, а `SetAuthoritativeEpoch` отдельно удаляет сессии, отставшие от новой эпохи, и обновляет dataplane epoch map/snapshot |
@@ -475,7 +475,7 @@ Metrics должны иметь отдельного владельца/моду
 - инициализация в `HotSession::legacy` (1050);
 - предварительное принятие sequence number при создании новой сессии после reconnect (1957–1958);
 - проверка sequence number существующей сессии (2550);
-- replay tests в общем `tests` module (5542–6003 и 6285–6334).
+- восемь replay-specific unit tests в общем `tests` module: строки 5542, 5553, 5888, 5979, 5987, 5998, 6285 и 6296; helper `ReplayReference` — 6228–6282.
 
 Состояние принадлежит конкретной `HotSession`; отдельной глобальной синхронизации нет. Все операции происходят в dataplane execution context при обработке конкретной сессии. Оно не зависит от DB, App, Tokio, RouteTable, PacketOutput или crypto keys.
 
@@ -495,6 +495,9 @@ Metrics должны иметь отдельного владельца/моду
 
 Граница в 32 768 sequence является половиной пространства u16 и неоднозначна: текущая реализация считает такой пакет старым и отклоняет. Это ожидаемая консервативная политика при отсутствии дополнительного ROC/расширенного счётчика; менять её без отдельного wire/protocol решения нельзя.
 
+**Ограничение полного u16 rollover:** `ReplayState` хранит только `u16` и не отслеживает ROC/расширенный номер пакета. После продвижения на полный цикл в 65 536 sequence bitmap может очиститься, и то же числовое значение снова принимается. Это воспроизводится последовательностью `[0, 16384, 32768, 49152, 0]`: каждый шаг принимается; последний `0` может быть неотличим от повторной доставки самого первого пакета с `seq=0`. Следовательно, текущая защита не гарантирует обнаружение повтора старого аутентичного пакета после полного rollover. Это подтверждённое ограничение интерфейса/алгоритма, но необходимость исправления зависит от требуемой протокольной семантики; не менять его при структурном переносе.
+
+
 ### Replay: тестовое покрытие и оставшиеся проверки
 
 Имеются восемь replay-specific unit tests:
@@ -504,10 +507,10 @@ Metrics должны иметь отдельного владельца/моду
 - `replay_window_rejects_deterministic_duplicates_and_stale_packets` — дубликаты и устаревшие sequence;
 - `replay_window_accepts_initial_sequence_in_upper_half` — начальный sequence в верхней половине u16;
 - `replay_window_reuses_bitmap_slots_without_accepting_stale_sequences` — повторное использование bitmap slot и stale rejection;
-- `replay_window_matches_independent_reference_model` — seeded-random последовательности против независимой reference model;
+- `replay_window_matches_independent_reference_model` — seeded-random последовательности против независимой set-based reference model; модель независимо реализует текущее правило расширения `u16`, но не может отличить старый пакет предыдущего полного цикла от нового пакета с тем же `u16`;
 - `ten_clients_one_gigabit_replay_path_is_predictable` — 10 независимых ReplayState в отдельных потоках и проверка суммарного объёма принятых данных. Это синтетический unit test, не benchmark пропускной способности и не ProtocolEngine integration test.
 
-В текущем snapshot все восемь перечисленных replay-specific unit tests находятся в родительском `protocol.rs`. Три дополнительных теста покрывают границы окна/half-range, повторное использование bitmap slots и seeded-random сравнение с независимой reference model. Наличие этих unit tests подтверждает поведение алгоритма на указанных сценариях, но не заменяет отдельную integration characterization через `ProtocolEngine`.
+В текущем snapshot все восемь перечисленных replay-specific unit tests находятся в родительском `protocol.rs`. Три дополнительных теста покрывают границы окна/half-range, повторное использование bitmap slots и seeded-random сравнение с независимой reference model. Наличие этих unit tests подтверждает поведение алгоритма на указанных сценариях, но не доказывает защиту от повторной доставки аутентичного пакета после полного цикла `u16` и не заменяет отдельную integration characterization через `ProtocolEngine`.
 
 ### Оценка извлечения ReplayState
 
@@ -627,7 +630,7 @@ Metrics должны иметь отдельного владельца/моду
 
 Epoch guard в GETCONF освобождается явно на строке 5021 после отправки команд ответа. ControlWriter::write — async-обёртка над синхронным command/try_send, не socket write и не ожидание фактической отправки. После DB scope и освобождения epoch guard возможен вызов refresh_credentials.
 
-В проверенных путях не найдено захвата epoch mutex при уже удерживаемом DB guard. Это вывод по всем 23 Rust-файлам rust-server/src на указанной ветке, не формальная гарантия для будущих изменений или non-Rust/generated code.
+В проверенных путях не найдено захвата epoch mutex при уже удерживаемом DB guard. Это вывод по историческому snapshot с 23 Rust-файлами `rust-server/src`, а не по полному текущему дереву; он не является формальной гарантией для будущих изменений или non-Rust/generated code.
 
 #### Вывод по декомпозиции
 
@@ -1034,6 +1037,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 21. flush_traffic обходит только App.sessions; после удаления public entry финальные counters могут остаться в detached Arc<Session> даже при успешной доставке DropSession/DisconnectPassword и не попасть в DB. См. §9.16.
 22. control_loop dequeues FIFO, но Payload/Ingress handlers запускаются параллельно; GETWORKERS не использует per-password epoch lock и может пересекаться с GETCONF/Ingress/Disconnect. См. §9.17.
 23. GETWORKERS target password берётся из payload и не привязывается к password/salt исходной Session; invalid target access не приводит к отказу. Семантика cross-password управления не определена в overview; требуется security decision, см. §9.18.
+24. `ReplayState` отслеживает только `u16`, без ROC/расширенного packet index. После полного цикла в 65 536 sequence прежнее числовое значение может быть принято повторно после очистки bitmap; последовательность `[0, 16384, 32768, 49152, 0]` полностью принимается. Старый аутентичный пакет с повторно использованным sequence неотличим от нового на уровне ReplayState. Это подтверждённое ограничение, требующее отдельного протокольного/security решения; не исправлять при структурном переносе.
 
 Эти пункты — объекты анализа, не утверждение, что в них уже доказана ошибка выполнения. Никакие исправления логики в рамках документа не предлагаются.
 
@@ -1054,7 +1058,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 - Синтетический concurrent ReplayState unit test (не benchmark):
 - DNS: `dns_fallback_identifies_yandex_immediately_without_network`.
 
-Наличие этих unit tests не подтверждает queue saturation, реальный supervisor restart, OS-thread shutdown timeout, pending UDP drain, ProtocolCommand queue drain on shutdown, ControlEvent generation ordering, 128-permit head-of-line blocking, in-flight handler cancellation, SessionCreated rejection at public limit, StreamRepairRound orphan cleanup, ACTIVE_SESSIONS_GAUGE reset, StreamDebug activation, DTLS-to-legacy admission или final counter publication: такие сценарии остаются отдельными integration/characterization gaps.
+Наличие этих unit tests не подтверждает повтор старого аутентичного пакета после полного `u16` rollover без ROC/extended index, queue saturation
 
 Перед и после каждого перемещения:
 1. Сохранить исходный baseline и точные команды CI для затронутого package/feature/target.
@@ -1144,13 +1148,13 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 - `replay_window_matches_independent_reference_model` (6296), использует helper `ReplayReference` (6228–6282);
 - `ten_clients_one_gigabit_replay_path_is_predictable` (5888) — синтетический concurrent unit test, напрямую использующий `ReplayState`.
 
-**Следующий безопасный шаг декомпозиции:** перенести все восемь replay-specific unit tests и helper `ReplayReference` в тестовый модуль `replay.rs`, включая `ten_clients_one_gigabit_replay_path_is_predictable`, поскольку он напрямую проверяет независимые экземпляры `ReplayState`, а не интеграцию `ProtocolEngine`. До отдельного разрешения пользователя этот перенос не выполнять.
+**Следующий безопасный шаг декомпозиции:** перенести все восемь replay-specific unit tests и helper `ReplayReference` в тестовый модуль `replay.rs`, включая `ten_clients_one_gigabit_replay_path_is_predictable`, поскольку он напрямую проверяет независимые экземпляры `ReplayState`, а не интеграцию `ProtocolEngine`. До отдельного разрешения пользователя этот перенос не выполнять. Не менять алгоритм, размер окна, sequence arithmetic, порядок вызова относительно аутентификации и reconnect seed. Отдельно решить, приемлема ли повторная приемка старого пакета после полного `u16` rollover; если нет, сначала определить wire-compatible способ передачи/ведения ROC или расширенного packet index.
 
 ### 12.4. Проверки после переноса
 
 Для завершения ReplayState этапа обязательны следующие проверки:
 - исходный и итоговый cargo fmt --check;
-- тесты rust-server, включающие replay unit tests и protocol integration tests;
+- тесты rust-server, включающие replay unit tests и protocol integration tests; отдельно добавить characterization case для полного `u16` rollover: зафиксировать, что текущий код принимает повторно использованный sequence, и не трактовать это как исправленную защиту;
 - cargo clippy с feature/target settings CI;
 - все затронутые server targets;
 - проверка git diff --check, списка изменённых файлов и публичных/re-export путей.
