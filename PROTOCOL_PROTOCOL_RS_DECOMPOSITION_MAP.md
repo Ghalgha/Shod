@@ -934,14 +934,15 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ### 9.13. StreamDebugMetrics: неактивный диагностический путь
 
-Поиск был выполнен по 23 Rust-файлам `rust-server/src` на snapshot до добавления `protocol/replay.rs`. В текущем дереве 24 Rust-файла. Сам `replay.rs` проверен отдельно: в нём нет `stream_debug_active` или обращений к `StreamDebugMetrics`. Поэтому результаты этого раздела относятся к ранее проверенным 23 файлам и отдельной проверке нового модуля, а не к новому полному поиску по всем 24 файлам на текущем HEAD.
+Повторный поиск выполнен по всем 30 Rust-файлам `rust-server/src/**/*.rs` на branch HEAD `a6298f15bfc2fc35dda0047b6344bc7ba2725f45`. Найдены следующие ссылки:
 
-- App.stream_debug_active создаётся в main.rs как Arc<AtomicBool>::new(false). В ранее проверенных 23 Rust-файлах найдено только объявление поля, инициализация false, clone в protocol::start и load в ProtocolEngine::on_tick; ни одного store/swap/fetch_update, который включал бы флаг, не найдено.
-- Поэтому в пределах текущего rust-server исходного дерева debug_enabled остаётся false. При включённом feature diagnostics HotDebug может быть скомпилирован, но запись debug counters не активируется через штатный код App.
-- Session.stream_debug создаётся для каждой public Session. Его generation() и publish() вызываются из HotSession::legacy/HotSession::publish_counters только под cfg(feature = diagnostics), однако внешнего Rust reader для StreamDebugMetrics::snapshot() или вызова reset() по всему rust-server/src не найдено.
-- StreamDebugSnapshot и atomics up_bytes/down_bytes/up_packets/down_packets в текущем дереве не имеют найденного потребителя. Monitoring endpoint читает другие gauges/metrics, но не StreamDebugMetrics.
+- `main.rs`: поле `App.stream_debug_active` инициализируется как `Arc<AtomicBool>::new(false)`; других ссылок на флаг в этом файле нет.
+- `protocol.rs`: флаг клонируется в `ProtocolEngine` и читается в `on_tick`; вызовов `store`, `swap` или `fetch_update`, включающих его, в полном проверенном серверном Rust scope нет.
+- `StreamDebugMetrics`, `StreamDebugSnapshot` и поле `Session.stream_debug` используются только внутри `protocol.rs`. В остальных 29 Rust-файлах нет ссылок на эти типы/поле, snapshot reader или reset caller.
+- В `protocol.rs` `generation()` и `publish()` вызываются только под `cfg(feature = "diagnostics")`; `snapshot()` и `reset()` не имеют найденных production callers.
+- Следовательно, в проверенном `rust-server/src` штатный код не включает `debug_enabled`, а опубликованные stream-debug counters не имеют Rust consumer. Monitoring endpoint читает другие gauges/metrics.
 
-Это указывает на неактивную/незавершённую функцию stream-debug в проверенном серверном коде, а не на доказанный дефект dataplane packet path. Не удалять её в рамках декомпозиции: сначала проверить предполагаемый продуктовый контракт и наличие внешнего потребителя вне rust-server/src. Для карты модулей не считать StreamDebugMetrics уже доказанным независимым диагностическим API.
+Это подтверждает неактивный/незавершённый stream-debug путь внутри текущего server Rust tree, но не доказывает отсутствие внешнего потребителя в Android UI, иных каталогах репозитория или вне репозитория: эти поверхности этим поиском не характеризовались. Не переносить и не удалять `StreamDebugMetrics` в рамках этапа Stream inventory/repair; его продуктовый контракт и внешние consumers требуют отдельной проверки/решения.
 
 
 
@@ -1052,22 +1053,22 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ## 11. Тесты и проверки после каждого будущего переноса
 
-Встроенный `#[cfg(test)] mod tests` начинается на строке 5326 и продолжается до конца файла (строка 6334) в текущей версии `protocol.rs` (blob SHA `7efeb54a7706e57e3a8b612eb77a33c03014483d`). В нём 46 тестовых функций. Ниже — инвентаризация по фактическим именам; helper-функции, `ReplayReference` и fixture constructors не включены в счётчик. Три concurrency-теста, которые прежняя редакция ошибочно считала отсутствующими, фактически присутствуют и включены ниже.
+**Актуальный snapshot ветки:** `a6298f15bfc2fc35dda0047b6344bc7ba2725f45`. `rust-server/src/protocol/protocol.rs` имеет blob SHA `00d65b2fd6ba4a93541f8826d0bdfffeb2307d00`, 5 444 строки. Встроенный `#[cfg(test)] mod tests` начинается на строке 4 767; в нём 33 тестовые функции. ReplayState и PasswordEpoch tests уже находятся в своих модулях и в это число не входят.
 
-- Конфигурация и auth: `hot_tunnel_configuration_preserves_client_ip_and_replaces_dns`, `password_authentication_authorizes_main_and_slots`, `legacy_json_migration_with_16_char_passwords_and_ip`.
-- Диагностический протокол: `diagnostic_request_reader_accepts_128_bytes_and_rejects_more`.
+- Конфигурация/auth: `hot_tunnel_configuration_preserves_client_ip_and_replaces_dns`, `password_authentication_authorizes_main_and_slots`, `legacy_json_migration_with_16_char_passwords_and_ip`.
 - Session TTL/maintenance: `public_auth_ghost_ttl_is_two_minutes_and_does_not_underflow`, `hot_authenticated_idle_timeout_is_ten_hours`, `idle_keepalives_are_ignored_after_refreshing_session_activity`.
 - Epoch/generation: `epoch_cache_is_swept_regularly_and_expires_after_one_hour`, `getconf_epoch_parser_is_strict`, `generation_parser_accepts_decimal_boundaries_without_timestamp_ordering`, `generation_parser_rejects_non_decimal_and_overflow_values`.
-- RTP/replay: `rtp_clocks_follow_elapsed_media_time`, `replay_window_handles_u16_wrap_and_duplicates`, `replay_window_enforces_exact_window_and_half_range_boundaries`, `replay_window_accepts_one_hundred_thousand_packets_through_wraps`, `replay_window_rejects_deterministic_duplicates_and_stale_packets`, `replay_window_accepts_initial_sequence_in_upper_half`, `replay_window_reuses_bitmap_slots_without_accepting_stale_sequences`, `replay_window_matches_independent_reference_model`.
-- GETCONF/wire/crypto: `tunconf_padding_is_sized_for_audio_frames`, `client_getconf_fixture_authenticates_with_matching_password_only`, `client_getconf_fixture_rejects_every_single_bit_wire_mutation`, `client_fixture_creates_hot_session_and_control_event_through_engine`, `client_fixture_with_wrong_server_key_cannot_create_a_hot_session`.
-- Session admission/reconnect/concurrency: `duplicate_client_handshake_replaces_in_place_without_a_phantom_session`, `ten_client_endpoints_complete_the_encrypted_setup_path_without_collisions`, `reconnect_session_key_replaces_stale_and_conflicting_values`, `active_password_session_replaces_any_different_key_without_ordering`, `active_session_key_retires_every_different_session`, `concurrent_session_admission_accepts_each_new_session_key`, `ten_clients_concurrent_reconnections_keep_password_identities_isolated`, `same_password_reconnections_converge_to_a_complete_generation_pair`, `disconnect_targets_requester_and_all_password_sessions`.
-- Stream control/repair: `stream_control_payload_is_compact_and_deterministic`, `stream_repair_round_deduplicates_and_escalates_by_sequence`, `stream_repair_round_emits_alive_after_recovery`, `ten_stream_repair_rounds_converge_without_cross_client_state`, `stream_control_payload_represents_all_supported_workers`, `stream_control_payload_caps_untrusted_worker_list_at_u8_limit`, `test_bootstrap_effective_workers_prevents_phantom_max_repair`, `test_stream_descriptor_tracking_and_no_leak_on_reconnect_and_teardown`.
-- GETWORKERS: `test_two_stage_handshake_getworkers_parsing_and_limits`.
+- RTP: `rtp_clocks_follow_elapsed_media_time`.
+- GETCONF/wire/crypto: `tunconf_padding_is_sized_for_audio_frames`, `client_getconf_fixture_authenticates_with_matching_password_only`, `client_fixture_creates_hot_session_and_control_event_through_engine`, `client_fixture_with_wrong_server_key_cannot_create_a_hot_session`, `client_getconf_fixture_rejects_every_single_bit_wire_mutation`.
+- Session admission/reconnect: `duplicate_client_handshake_replaces_in_place_without_a_phantom_session`, `ten_client_endpoints_complete_the_encrypted_setup_path_without_collisions`, `reconnect_session_key_replaces_stale_and_conflicting_values`, `active_session_key_retires_every_different_session`, `disconnect_targets_requester_and_all_password_sessions`.
+- Stream control/repair (6 unit tests): `stream_control_payload_is_compact_and_deterministic`, `stream_repair_round_deduplicates_and_escalates_by_sequence`, `stream_repair_round_emits_alive_after_recovery`, `ten_stream_repair_rounds_converge_without_cross_client_state`, `stream_control_payload_represents_all_supported_workers`, `stream_control_payload_caps_untrusted_worker_list_at_u8_limit`.
+- GETWORKERS/stream-related characterization: `test_two_stage_handshake_getworkers_parsing_and_limits`, `test_bootstrap_effective_workers_prevents_phantom_max_repair`, `test_stream_descriptor_tracking_and_no_leak_on_reconnect_and_teardown`. Последний проверяет RouteTable registration/unregister, а не StreamInventory/reconcile. `test_bootstrap_effective_workers_prevents_phantom_max_repair` проверяет тестовую модель расчёта, а не вызывает production inventory builder.
 - UDP/control flushing: `session_lease_is_control`, `udp_flushes_control_without_flushing_regular_data`.
-- Синтетический concurrent ReplayState unit test (не benchmark): `ten_clients_one_gigabit_replay_path_is_predictable`.
 - DNS: `dns_fallback_identifies_yandex_immediately_without_network`.
 
-Наличие этих unit tests не подтверждает queue saturation, реальный supervisor restart, OS-thread shutdown timeout, pending UDP drain, ProtocolCommand queue drain on shutdown, ControlEvent generation ordering, 128-permit head-of-line blocking, in-flight handler cancellation, SessionCreated rejection at public limit, StreamRepairRound orphan cleanup, ACTIVE_SESSIONS_GAUGE reset, StreamDebug activation, DTLS-to-legacy admission, final counter publication или replay rejection старого аутентичного пакета после полного `u16` rollover без ROC/extended index; такие сценарии остаются отдельными integration/characterization gaps.
+В текущем коде нет прямых unit/integration tests для `StreamIdentity` isolation, `StreamInventory::observe/fill_missing`, выбора desired count по максимальному session ID, ограничения carrier list, фильтрации worker IDs, dirty/resync transitions и полного `ProtocolEngine::reconcile_streams`. Отдельно не проверены end-to-end взаимодействия StreamRepair с RouteTable/HotSession, PacketOutput backpressure, заполненной/закрытой ControlEvent queue и потерей StreamRepair log event. Известные состояния orphan cleanup и GETWORKERS invalidation описаны в §9.12 и §9.15; структурный перенос не должен исправлять их.
+
+Наличие unit tests не подтверждает queue saturation, реальный supervisor restart, OS-thread shutdown timeout, pending UDP drain, ProtocolCommand queue drain on shutdown, ControlEvent generation ordering, 128-permit head-of-line blocking, in-flight handler cancellation, SessionCreated rejection at public limit, ACTIVE_SESSIONS_GAUGE reset, StreamDebug activation, DTLS-to-legacy admission, final counter publication или replay rejection старого аутентичного пакета после полного `u16` rollover без ROC/extended index; такие сценарии остаются отдельными integration/characterization gaps.
 
 Перед и после каждого перемещения:
 1. Сохранить исходный baseline и точные команды CI для затронутого package/feature/target.
@@ -1077,7 +1078,9 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 5. Проверить все server targets, затронутые изменённой структурой.
 6. Сравнить wire fixtures, публичные сигнатуры, visibility и serialization.
 7. Проверить diff: только переносы, импорты и минимальные изменения visibility.
-8. После запуска CI остановиться и дождаться результата пользователя.
+8. После автоматического CI, вызванного code push, остановиться и дождаться результата пользователя; документальные изменения, исключённые workflow path-фильтром, не требуют ожидания CI.
+9. Если baseline не проходит, зафиксировать исходные ошибки отдельно. Не исправлять их в рамках переноса и не приписывать переносимому модулю.
+10. Любое расхождение между картой и фактическим кодом сначала исправить в документе, затем пересмотреть план текущего этапа.
 
 Соседние suites, проверенные по отдельным файлам и SHA из source manifest:
 
@@ -1314,3 +1317,41 @@ ProtocolEngine в protocol.rs:
 7. Источники и blob SHA в верхнем manifest относятся к зафиксированному HEAD выше. Следующий этап декомпозиции — stream inventory/repair и `StreamDebugMetrics`; он не входит в Diagnostics и не начат.
 
 **Статус:** этап Diagnostics/metrics завершён и прошёл CI. Исходный код на этапе исправления ограничен переносом reader unit test, корректировкой видимости и форматированием; новых изменений протокола или поведения listeners не вносилось. Этот документ обновляет только карту и проверенный source manifest.
+
+
+### 12.7. Stream inventory/repair — предварительная карта перед переносом
+
+**Проверенный HEAD:** `a6298f15bfc2fc35dda0047b6344bc7ba2725f45`. CI №1039 (run `46953046489`) прошёл: все 9 jobs завершились успешно. Source snapshot `protocol.rs` — blob SHA `00d65b2fd6ba4a93541f8826d0bdfffeb2307d00`, 5 444 строки. Все 30 Rust-файлов `rust-server/src/**/*.rs` перечислены в git tree и проверены поиском stream-related symbols.
+
+#### 12.7.1. Граница чистого stream logic
+
+В пределах server Rust tree `StreamIdentity`, `StreamInventory`, `StreamRepairRound`, `stream_control_payload`, `reconcile_streams`, `send_stream_control` и `UpdateDesiredStreams` consumer находятся только в `protocol.rs`. Другие Rust-модули не импортируют эти приватные типы или методы. Client-side wire parser/encoder остаётся отдельно в `rust-client/src/protocol/protocol.rs`; его protocol prefix и payload contract не менять.
+
+Кандидаты на отдельный модуль `protocol/stream.rs`:
+- `StreamIdentity` и его Hash/Eq identity key: точные поля password + generation_id + session_salt.
+- `StreamInventory`, его reset/observe/fill_missing алгоритм и фиксированная worker presence map.
+- `StreamRepairRound`, его repair grace, escalation sequence, recovery и повторные ALIVE payloads.
+- `stream_control_payload` и относящиеся к этим чистым типам шесть unit tests: payload layout, repair dedup/escalation, ALIVE after recovery, independent rounds, maximum worker list и u8 list cap.
+- Только относящиеся к чистому алгоритму константы/prefixes; значения timing и wire bytes сохраняются без изменений.
+
+`StreamInventory::observe` сейчас принимает `&HotSession`, поэтому для реальной границы модуля его вход следует сузить до значений, необходимых алгоритму (slot, session ID, desired count, worker ID). Это механическая развязка от engine-owned HotSession; правила выбора desired count по максимальному session ID, порядок carrier slots, предел трёх carriers и фильтрация worker IDs должны остаться прежними.
+
+#### 12.7.2. Что остаётся в ProtocolEngine
+
+Не переносить в чистый модуль orchestration и engine-owned state:
+- `ProtocolEngine::reconcile_streams`, cadence 3 s, dirty flag, 60 s inventory resync и orphan retain.
+- `send_stream_control`, `StreamControlAction` (содержит Slab slots), `StreamRepairLog` и отправку `ControlEvent::StreamRepair`.
+- `stream_inventory`, `stream_repairs`, `stream_actions`, scratch buffers, memory gauges и все dirty-trigger точки.
+- `ProtocolCommand::UpdateDesiredStreams`, его producer в GETWORKERS и consumer в `on_command`.
+- Все изменения HotSession, RouteTable, session lifecycle, queue delivery и PacketOutput.
+- `StreamDebugMetrics`: это отдельный неактивный путь §9.13, не часть stream inventory/repair extraction.
+
+#### 12.7.3. Сохранить известные состояния и пробелы
+
+1. §9.12: retain predicate сохраняет inactive orphan `StreamRepairRound` без TTL; не исправлять это в структурном переносе.
+2. §9.15: `UpdateDesiredStreams` не помечает inventory dirty; успешное обновление может ждать 60 s resync плюс reconcile cadence, а queue failure оставляет public state и dataplane state разными. Не менять semantics.
+3. `ControlEvent::StreamRepair` отправляется через `try_send`; ошибка игнорируется, но не отменяет уже выполненный packet send. Сохранить.
+4. Нет прямых tests для StreamInventory или полного reconcile. Шесть pure tests можно перенести; engine integration tests и characterization gaps остаются в родительском test module/отдельном этапе.
+5. `test_stream_descriptor_tracking_and_no_leak_on_reconnect_and_teardown` проверяет RouteTable, а не StreamInventory; `test_bootstrap_effective_workers_prevents_phantom_max_repair` — синтетическую модель расчёта, а не production builder.
+
+**Статус:** предварительная карта зависимостей завершена. Код не изменялся. Перед переносом требуется сверить фактический diff и сохранить перечисленные границы; исправление orphan TTL, GETWORKERS invalidation, StreamDebug activation/consumer или queue semantics не входит в этот этап.
