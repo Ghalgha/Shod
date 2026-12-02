@@ -75,7 +75,7 @@ mod diagnostics;
 #[path = "metrics.rs"]
 mod metrics;
 
-use diagnostics::{DIAGNOSTIC_REQUEST_MAX_BYTES, read_diagnostic_request, should_record_dpi};
+use diagnostics::should_record_dpi;
 use metrics::record_crypto_op;
 
 #[allow(unused_imports)]
