@@ -5327,7 +5327,6 @@ pub async fn password_janitor(app: Arc<App>) {
 mod tests {
     use super::*;
     use crate::model::PasswordEntry;
-    use rand::{rngs::SmallRng, Rng, SeedableRng};
 
     #[test]
     fn hot_tunnel_configuration_preserves_client_ip_and_replaces_dns() {
@@ -6127,6 +6126,4 @@ mod tests {
     async fn dns_fallback_identifies_yandex_immediately_without_network() {
         assert_eq!(FALLBACK_DNS, "77.88.8.8,77.88.8.1");
     }
-
-
 }
