@@ -4,7 +4,7 @@
 >
 > Проверенная ветка: `migration/phase-1-foundation`.
 > Проверенный `rust-server/src/protocol/protocol.rs`: blob SHA `0a40f32ade198941e685800ba27ed19f74436a03`, 6 129 строк.
-> Проверенный `rust-server/src/protocol/replay.rs`: blob SHA `639961f95c2547fbdc50d7042d66d114632f1d8e`, 288 строк. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в этом модуле.
+> Проверенный `rust-server/src/protocol/replay.rs`: blob SHA `baccdcc7f2fb2c39558db24b77c1d6455d2ef9c4`, 283 строки. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в этом модуле.
 > Проверенный `rust-server/src/main.rs`: blob SHA `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, 1 775 строк.
 > Проверенные внешние зависимости ядра:
 > - `rust-server/src/dataplane/dataplane.rs`: `4a058710c07a2f41ca1a6ee8a0fc415279a1efdb`, 500 строк.
@@ -1099,7 +1099,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ### 12.2. Последовательность модулей
 
-1. **ReplayState → protocol/replay.rs — реализация извлечена.** Реализация уже вынесена; replay-specific tests остаются в родительском тестовом модуле. Статус и оставшаяся работа — §12.3.
+1. **ReplayState → protocol/replay.rs — полностью выполнено.** Реализация, восемь replay-specific unit tests и helper `ReplayReference` перенесены; CI прошёл. Подробности и оставшиеся characterization-вопросы — §12.3 и §12.4.
 2. **PasswordEpochState/PasswordEpochSlot → отдельный узкий модуль.** Сохранить существующий путь типов через re-export. Оставить lock_password_epoch и helpers, зависящие от App/DB, в control plane. Не объединять с engine-owned EpochValue cache.
 3. **Diagnostics.** Разделить listeners, wire frame types, metrics и TUNCONF helpers по фактическому ownership. Не перемещать старый диапазон 77–608 одним блоком. До отдельного изменения функциональности сохранить установленный факт: в проверенном scope consumer SYSCALLS_BROADCAST найден, publisher не найден.
 4. **Stream inventory/repair.** Выделять чистые типы/алгоритмы отдельно от orchestration, которая изменяет HotSession, RouteTable и отправляет ControlEvent/ProtocolCommand. Сохранить identity key password + generation + salt, cadence, retry/expiry и queue failure semantics.
@@ -1110,54 +1110,34 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Полный integration characterization всего runtime не был предварительным условием для изолированного извлечения реализации ReplayState. Перед следующими этапами он обязателен для тех lifecycle, queue, control-plane и runtime boundaries, которые затрагивает соответствующий перенос.
 
-### 12.3. Состояние первого этапа: ReplayState
+### 12.3. Завершённый этап: ReplayState
 
-**Проверенный source snapshot:**
-- `rust-server/src/protocol/protocol.rs`: SHA `7efeb54a7706e57e3a8b612eb77a33c03014483d`, 6 334 строки.
-- `rust-server/src/protocol/replay.rs`: SHA `e0306a82cf39197c5cdfc41a2c15fe50e53c2e45`, 81 строка.
+**Итоговый source snapshot после переноса и форматирования:**
+- `rust-server/src/protocol/protocol.rs`: SHA `0a40f32ade198941e685800ba27ed19f74436a03`, 6 129 строк.
+- `rust-server/src/protocol/replay.rs`: SHA `baccdcc7f2fb2c39558db24b77c1d6455d2ef9c4`, 283 строки.
 
-**Фактическое состояние реализации:**
-- `ReplayState`, поля и методы алгоритма находятся в `replay.rs`, строки 1–80.
-- Константы `REPLAY_WINDOW_BITS = 16_384` и `REPLAY_WORD_BITS = 64`: строки 7–8.
-- `mod replay;` и `pub use replay::ReplayState;`: `protocol.rs`, строки 938–939.
-- Поле `HotSession.replay`: строка 989.
-- Создание состояния в `HotSession::legacy`: строка 1050.
-- Первичная обработка replay sequence при создании сессии после reconnect: строки 1957–1958.
-- Проверка входящего sequence существующей сессии: строка 2550.
-- Тестовый модуль родительского файла начинается на строке 5326; все replay tests пока находятся там.
+**Что перенесено:**
+- `ReplayState`, его константы, поля и методы находятся в `replay.rs`;
+- все восемь replay-specific unit tests перенесены в дочерний тестовый модуль;
+- helper `ReplayReference` перенесён вместе с тестом независимой reference model;
+- синтетический concurrent test `ten_clients_one_gigabit_replay_path_is_predictable` перенесён: он тестирует независимые экземпляры `ReplayState`, а не интеграцию `ProtocolEngine`;
+- из родительского тестового модуля удалены перенесённые тесты, helper и ставшие ненужными импорты;
+- публичный путь типа сохранён через `pub use replay::ReplayState`; алгоритм, размер окна и call sites не менялись.
 
-**Что уже выполнено:**
-- структура, константы и методы `new`, `accept`, `set_srtp_bit`, `clear_advanced`, `test_srtp_bit` вынесены без изменения алгоритма;
-- тип re-export-ится из родительского модуля;
-- `new()` имеет видимость `pub(crate)`, `accept()` — `pub(super)`, bitmap methods приватны;
-- поле `HotSession.replay`, инициализация и оба call sites остались в `protocol.rs`;
-- отдельный файл не добавляет зависимостей и не меняет wire format.
+**Проверка результата:**
+- в `protocol.rs` больше нет replay-specific тестов и `ReplayReference`;
+- в `replay.rs` находятся все восемь тестов;
+- автоматический CI после исправления rustfmt прошёл успешно, включая Rust server format, clippy и tests;
+- итоговый SHA `replay.rs` указан в source manifest в начале документа.
 
-**Что ещё не выполнено:**
-- replay-specific unit tests и helper `ReplayReference` не перенесены в дочерний тестовый модуль;
-- тест `ten_clients_one_gigabit_replay_path_is_predictable` также напрямую тестирует только `ReplayState`: 10 потоков создают независимые экземпляры и проверяют суммарный счётчик байтов; это не ProtocolEngine integration test и не измерение скорости. Его следует переносить вместе с остальными replay-specific unit tests;
-- тесты и CI в рамках этой документальной проверки не запускались, поэтому результат выполнения тестов здесь не утверждается.
+Этап переноса ReplayState и связанных тестов завершён. Описанное в §9.3 ограничение 16-битного sequence без ROC/extended packet index остаётся отдельным вопросом поведения протокола и не изменялось в рамках декомпозиции.
 
-**Текущие replay tests в protocol.rs:**
-- `replay_window_handles_u16_wrap_and_duplicates` (5542);
-- `replay_window_enforces_exact_window_and_half_range_boundaries` (5553);
-- `replay_window_accepts_one_hundred_thousand_packets_through_wraps` (5979);
-- `replay_window_rejects_deterministic_duplicates_and_stale_packets` (5987);
-- `replay_window_accepts_initial_sequence_in_upper_half` (5998);
-- `replay_window_reuses_bitmap_slots_without_accepting_stale_sequences` (6285);
-- `replay_window_matches_independent_reference_model` (6296), использует helper `ReplayReference` (6228–6282);
-- `ten_clients_one_gigabit_replay_path_is_predictable` (5888) — синтетический concurrent unit test, напрямую использующий `ReplayState`.
+### 12.4. Проверки и оставшиеся characterization-вопросы
 
-**Следующий безопасный шаг декомпозиции:** перенести все восемь replay-specific unit tests и helper `ReplayReference` в тестовый модуль `replay.rs`, включая `ten_clients_one_gigabit_replay_path_is_predictable`, поскольку он напрямую проверяет независимые экземпляры `ReplayState`, а не интеграцию `ProtocolEngine`. До отдельного разрешения пользователя этот перенос не выполнять. Не менять алгоритм, размер окна, sequence arithmetic, порядок вызова относительно аутентификации и reconnect seed. Отдельно решить, приемлема ли повторная приемка старого пакета после полного `u16` rollover; если нет, сначала определить wire-compatible способ передачи/ведения ROC или расширенного packet index.
-
-### 12.4. Проверки после переноса
-
-Для завершения ReplayState этапа обязательны следующие проверки:
-- исходный и итоговый cargo fmt --check;
-- тесты rust-server, включающие replay unit tests и protocol integration tests; отдельно добавить characterization cases для старого пакета, отстающего более чем на 32 768 значений (например, `50000 → 10000` при очищенном bitmap slot), и полного `u16` rollover: зафиксировать фактическую приемку обоих сценариев, не трактуя её как исправленную защиту;
-- cargo clippy с feature/target settings CI;
-- все затронутые server targets;
-- проверка git diff --check, списка изменённых файлов и публичных/re-export путей.
+Проверки ReplayState после переноса выполнены автоматическим CI. Отдельные characterization-вопросы, не являющиеся частью механического переноса:
+- отдельно зафиксировать поведение при старом пакете, отстающем более чем на 32 768 значений (например, `50000 → 10000` при очищенном bitmap slot);
+- отдельно зафиксировать поведение полного `u16` rollover;
+- не трактовать принятие таких пакетов как исправленную защиту: для устранения ограничения потребуется отдельное решение по ROC/extended packet index и отдельное разрешение на изменение поведения.
 
 Общие runtime integration tests из §11 обязательны на соответствующих этапах §12.2. Они не были обязательным предварительным условием для изолированного извлечения реализации ReplayState, но остаются обязательными для будущих этапов, затрагивающих runtime/lifecycle boundaries.
 
@@ -1168,10 +1148,10 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 - пересчитанная карта диапазонов `protocol.rs`;
 - фактическое состояние извлечения ReplayState;
 - актуальный инвентарь из 46 тестовых функций;
-- оставшаяся работа по переносу replay-specific tests;
+- завершённый перенос replay-specific tests;
 - границы ownership, runtime, queues, shutdown и известные integration gaps.
 
-Первый этап нельзя считать полностью закрытым по первоначальным критериям: реализация вынесена, но unit tests остаются в родительском файле, а тесты/CI после переноса в рамках этой проверки не запускались. Следующие этапы требуют отдельного baseline по точным feature/target settings и preflight gates §12.1.
+Первый этап декомпозиции ReplayState завершён: реализация и все восемь связанных unit tests находятся в `replay.rs`; автоматический CI после исправлений форматирования и установки `cargo-zigbuild` прошёл успешно. Отдельно сохраняется известное ограничение 16-битного sequence без ROC/extended packet index, описанное в §9.3; его устранение не входит в структурный перенос. Следующий этап — выделение control-plane `PasswordEpochState`/`PasswordEpochSlot` в отдельный модуль.
 
 Ограничения остаются обязательными:
 1. Не менять код, тесты, workflow или поведение без отдельного разрешения пользователя.
