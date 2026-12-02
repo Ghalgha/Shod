@@ -1,9 +1,9 @@
 # Проверенная карта зависимостей и декомпозиции protocol.rs
 
-> Статус: `ReplayState`, `PasswordEpochState`/`PasswordEpochSlot` и Diagnostics/metrics выделены. Этап Diagnostics прошёл CI №1037 на HEAD `ae1eec78a4cf438d791e649a0e3efd2811f6f139` (все 9 заданий успешны). Код этапа проверен; известный пробел producer для `SYSCALLS_BROADCAST` зафиксирован как ранее существовавшая функциональная проблема и не скрывается статусом структурного переноса. Этот документ не разрешает изменения исходного кода.
+> Статус: `ReplayState`, `PasswordEpochState`/`PasswordEpochSlot`, Diagnostics/metrics и чистая логика stream inventory/repair выделены. Stream inventory/repair прошёл CI №1043 на точном HEAD `7f770b3abdde57427b3a370b11612a8b4540f26f` (все 9 заданий успешны). Известный пробел producer для `SYSCALLS_BROADCAST` и ограничения stream orchestration сохранены в карте как отдельные функциональные вопросы, а не скрыты статусом структурного переноса. Этот документ не разрешает изменения исходного кода.
 >
 > Проверенная ветка: `migration/phase-1-foundation`.
-> Проверенный текущий `rust-server/src/protocol/protocol.rs` на HEAD `ae1eec78a4cf438d791e649a0e3efd2811f6f139`: blob SHA `00d65b2fd6ba4a93541f8826d0bdfffeb2307d00`, 5 444 строки. Исторический snapshot PasswordEpoch приведён в §12.4.
+> Проверенный текущий `rust-server/src/protocol/protocol.rs` на HEAD `7f770b3abdde57427b3a370b11612a8b4540f26f`: blob SHA `1f0f1955b6fc0abd8971446f021fe5e8476fb0d0`, 5 205 строк. Исторический snapshot PasswordEpoch приведён в §12.4.
 > Проверенный `rust-server/src/protocol/replay.rs`: blob SHA `baccdcc7f2fb2c39558db24b77c1d6455d2ef9c4`, 284 строки. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в этом модуле.
 > Проверенный `rust-server/src/protocol/password_epoch.rs`: blob SHA `8dd5d051f626e5d011493ea7aa13f3f6fcf691a9`, 159 строк. Здесь находятся `PasswordEpochDecision`, `PasswordEpochSlot`, `PasswordEpochState` и четыре связанных unit tests.
 > Проверенный `rust-server/src/main.rs`: blob SHA `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, 1 775 строк.
@@ -13,6 +13,7 @@
 > - `rust-server/src/protocol/diagnostics/dpi.rs`: `0081ec20a1329b47a4b69c859b0bc28fecdcec82`, 317 строк.
 > - `rust-server/src/protocol/diagnostics/syscalls.rs`: `a43151b9412a808ba5414347321c42f99e23db34`, 151 строка.
 > - `rust-server/src/protocol/metrics.rs`: `b78dbedeb0b96e0a39c5eb49161bb2b941b862ca`, 36 строк.
+> - `rust-server/src/protocol/stream.rs`: `9097f63cdc682a162ba853979ac31845ce0ed852`, 259 строк; содержит `StreamIdentity`, `StreamInventory`, `StreamRepairRound`, stream payload encoder и шесть профильных unit tests.
 > - Внешний потребитель метрик/DPI: `rust-server/src/web_panel/monitoring.rs`: `7afef16ee91c331f1eb184a173dedd8222d19324`, 387 строк.
 > - `rust-server/src/main.rs` запускает оба listener и использует `DpiFrame`; SHA указан выше.
 > Проверенные внешние зависимости ядра:
@@ -1319,39 +1320,47 @@ ProtocolEngine в protocol.rs:
 **Статус:** этап Diagnostics/metrics завершён и прошёл CI. Исходный код на этапе исправления ограничен переносом reader unit test, корректировкой видимости и форматированием; новых изменений протокола или поведения listeners не вносилось. Этот документ обновляет только карту и проверенный source manifest.
 
 
-### 12.7. Stream inventory/repair — предварительная карта перед переносом
+### 12.7. Stream inventory/repair — перенос завершён
 
-**Проверенный HEAD:** `a6298f15bfc2fc35dda0047b6344bc7ba2725f45`. CI №1039 (run `46953046489`) прошёл: все 9 jobs завершились успешно. Source snapshot `protocol.rs` — blob SHA `00d65b2fd6ba4a93541f8826d0bdfffeb2307d00`, 5 444 строки. Все 30 Rust-файлов `rust-server/src/**/*.rs` перечислены в git tree и проверены поиском stream-related symbols.
+**Проверенный HEAD:** `7f770b3abdde57427b3a370b11612a8b4540f26f`, ветка `migration/phase-1-foundation`. CI №1043 / run `46960877981` завершился успешно на точном SHA этого HEAD; все 9 заданий успешны, включая Rust server format, Clippy и tests, Rust client checks, Linux server builds (amd64/arm64/armv7), Android native build, Android lint/unit tests, Android debug APK и deployment shell syntax.
 
-#### 12.7.1. Граница чистого stream logic
+**Source manifest:**
+- `rust-server/src/protocol/protocol.rs`: blob SHA `1f0f1955b6fc0abd8971446f021fe5e8476fb0d0`, 5 205 строк.
+- `rust-server/src/protocol/stream.rs`: blob SHA `9097f63cdc682a162ba853979ac31845ce0ed852`, 259 строк.
+- `rust-client/src/protocol/protocol.rs` не менялся; клиентский wire parser/encoder и формат пакетов остались прежними.
 
-В пределах server Rust tree `StreamIdentity`, `StreamInventory`, `StreamRepairRound`, `stream_control_payload`, `reconcile_streams`, `send_stream_control` и `UpdateDesiredStreams` consumer находятся только в `protocol.rs`. Другие Rust-модули не импортируют эти приватные типы или методы. Client-side wire parser/encoder остаётся отдельно в `rust-client/src/protocol/protocol.rs`; его protocol prefix и payload contract не менять.
+#### 12.7.1. Что перенесено
 
-Кандидаты на отдельный модуль `protocol/stream.rs`:
-- `StreamIdentity` и его Hash/Eq identity key: точные поля password + generation_id + session_salt.
-- `StreamInventory`, его reset/observe/fill_missing алгоритм и фиксированная worker presence map.
-- `StreamRepairRound`, его repair grace, escalation sequence, recovery и повторные ALIVE payloads.
-- `stream_control_payload` и относящиеся к этим чистым типам шесть unit tests: payload layout, repair dedup/escalation, ALIVE after recovery, independent rounds, maximum worker list и u8 list cap.
-- Только относящиеся к чистому алгоритму константы/prefixes; значения timing и wire bytes сохраняются без изменений.
+В `protocol/stream.rs` находятся:
+- `StreamIdentity`: точный ключ password + generation_id + session_salt.
+- `StreamInventory`: desired count, выбор по максимальному session ID, presence map, carrier slots, reset/observe/fill_missing.
+- `StreamRepairRound`: repair grace 30 s, escalation 60 s, sequence, recovery и два ALIVE с интервалом 10 s.
+- `stream_control_payload`, wire prefixes и относящиеся к чистой логике timing/carrier constants.
+- Шесть перенесённых unit tests: payload layout, repair dedup/escalation, ALIVE after recovery, независимые repair rounds, максимальный supported worker count и ограничение списка значением u8::MAX.
 
-`StreamInventory::observe` сейчас принимает `&HotSession`, поэтому для реальной границы модуля его вход следует сузить до значений, необходимых алгоритму (slot, session ID, desired count, worker ID). Это механическая развязка от engine-owned HotSession; правила выбора desired count по максимальному session ID, порядок carrier slots, предел трёх carriers и фильтрация worker IDs должны остаться прежними.
+Граница модуля проверена:
+- `protocol.rs` объявляет `mod stream` и импортирует только типы/константы, необходимые engine orchestration и распознаванию control prefixes.
+- `StreamInventory::observe` больше не зависит от `HotSession`: родитель передаёт slot, session ID, desired count и worker ID. Поведение выбора desired count сохранено; перед вызовом родитель отбрасывает desired count вне 1..=100, сессию без registration ID и worker ID вне допустимого диапазона, поэтому индекс presence map остаётся ограниченным.
+- Лимит carrier list остаётся 3; порядок слотов сохраняется.
+- Сверка diff исходного переноса подтвердила, что чистые типы, алгоритмы, payload bytes, интервалы и шесть тестов перемещены без переписывания логики. Единственная адаптация границы — передача четырёх полей вместо ссылки на `HotSession`.
+- Исправления после CI затронули видимость `STREAM_ALIVE_PREFIX`, форматирование перенесённых тестов и `#[cfg(test)]` для импорта `MAX_STREAM_WORKERS_U16`; алгоритм production-кода ими не менялся.
 
-#### 12.7.2. Что остаётся в ProtocolEngine
+#### 12.7.2. Что осталось в ProtocolEngine
 
-Не переносить в чистый модуль orchestration и engine-owned state:
-- `ProtocolEngine::reconcile_streams`, cadence 3 s, dirty flag, 60 s inventory resync и orphan retain.
-- `send_stream_control`, `StreamControlAction` (содержит Slab slots), `StreamRepairLog` и отправку `ControlEvent::StreamRepair`.
-- `stream_inventory`, `stream_repairs`, `stream_actions`, scratch buffers, memory gauges и все dirty-trigger точки.
-- `ProtocolCommand::UpdateDesiredStreams`, его producer в GETWORKERS и consumer в `on_command`.
-- Все изменения HotSession, RouteTable, session lifecycle, queue delivery и PacketOutput.
-- `StreamDebugMetrics`: это отдельный неактивный путь §9.13, не часть stream inventory/repair extraction.
+В `protocol.rs` намеренно остались:
+- `reconcile_streams`, cadence 3 s, dirty flag, 60 s inventory resync и orphan retain.
+- `send_stream_control`, `StreamControlAction` (Slab slots), `StreamRepairLog` и отправка `ControlEvent::StreamRepair`.
+- engine-owned `stream_inventory`, `stream_repairs`, `stream_actions`, scratch buffers, memory gauges и dirty-trigger точки.
+- `ProtocolCommand::UpdateDesiredStreams`, producer в GETWORKERS и consumer в `on_command`.
+- HotSession, RouteTable, session lifecycle, queue delivery и PacketOutput.
+- `StreamDebugMetrics`: отдельный путь, не часть этого переноса.
 
-#### 12.7.3. Сохранить известные состояния и пробелы
+#### 12.7.3. Сохранённые ограничения и непокрытые случаи
 
-1. §9.12: retain predicate сохраняет inactive orphan `StreamRepairRound` без TTL; не исправлять это в структурном переносе.
-2. §9.15: `UpdateDesiredStreams` не помечает inventory dirty; успешное обновление может ждать 60 s resync плюс reconcile cadence, а queue failure оставляет public state и dataplane state разными. Не менять semantics.
-3. `ControlEvent::StreamRepair` отправляется через `try_send`; ошибка игнорируется, но не отменяет уже выполненный packet send. Сохранить.
-4. Нет прямых tests для StreamInventory или полного reconcile. Шесть pure tests можно перенести; engine integration tests и characterization gaps остаются в родительском test module/отдельном этапе.
-5. `test_stream_descriptor_tracking_and_no_leak_on_reconnect_and_teardown` проверяет RouteTable, а не StreamInventory; `test_bootstrap_effective_workers_prevents_phantom_max_repair` — синтетическую модель расчёта, а не production builder.
+1. §9.12: retain predicate сохраняет inactive orphan `StreamRepairRound` без TTL; это не исправлялось.
+2. §9.15: `UpdateDesiredStreams` не помечает inventory dirty; успешное обновление может ждать 60 s resync плюс reconcile cadence, а queue failure оставляет public state и dataplane state разными.
+3. `ControlEvent::StreamRepair` отправляется через `try_send`; ошибка игнорируется и не отменяет уже выполненный packet send.
+4. Шесть unit tests покрывают чистый repair/payload logic, но прямых tests для `StreamInventory` и полного engine reconcile по-прежнему нет. Это остаётся явным пробелом покрытия, несмотря на успешный CI.
+5. `test_stream_descriptor_tracking_and_no_leak_on_reconnect_and_teardown` проверяет RouteTable, а `test_bootstrap_effective_workers_prevents_phantom_max_repair` — синтетическую модель, не production inventory builder.
 
-**Статус:** предварительная карта зависимостей завершена. Код не изменялся. Перед переносом требуется сверить фактический diff и сохранить перечисленные границы; исправление orphan TTL, GETWORKERS invalidation, StreamDebug activation/consumer или queue semantics не входит в этот этап.
+**Статус:** структурный перенос stream inventory/repair завершён и прошёл CI №1043. Поведение orchestration, очередей, таймеров, wire protocol и клиентской стороны не изменялось. Следующая отдельная тема — аудит `StreamDebugMetrics` и его реальных consumers; она не включена в завершённый этап и не изменялась.
