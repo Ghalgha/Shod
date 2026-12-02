@@ -3,7 +3,7 @@
 > Статус: `ReplayState`, `PasswordEpochState`/`PasswordEpochSlot`, Diagnostics/metrics и чистая логика stream inventory/repair выделены. Stream inventory/repair прошёл CI №1043 на точном HEAD `7f770b3abdde57427b3a370b11612a8b4540f26f` (все 9 заданий успешны). Известный пробел producer для `SYSCALLS_BROADCAST` и ограничения stream orchestration сохранены в карте как отдельные функциональные вопросы, а не скрыты статусом структурного переноса. Этот документ не разрешает изменения исходного кода.
 >
 > Проверенная ветка: `migration/phase-1-foundation`.
-> Проверенный текущий `rust-server/src/protocol/protocol.rs` на HEAD `7f770b3abdde57427b3a370b11612a8b4540f26f`: blob SHA `1f0f1955b6fc0abd8971446f021fe5e8476fb0d0`, 5 205 строк. Исторический snapshot PasswordEpoch приведён в §12.4.
+> Проверенный текущий `rust-server/src/protocol/protocol.rs` на HEAD `7f770b3abdde57427b3a370b11612a8b4540f26f`: blob SHA `1f0f1955b6fc0abd8971446f021fe5e8476fb0d0`, 5 206 строк. Исторический snapshot PasswordEpoch приведён в §12.4.
 > Проверенный `rust-server/src/protocol/replay.rs`: blob SHA `baccdcc7f2fb2c39558db24b77c1d6455d2ef9c4`, 284 строки. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в этом модуле.
 > Проверенный `rust-server/src/protocol/password_epoch.rs`: blob SHA `8dd5d051f626e5d011493ea7aa13f3f6fcf691a9`, 159 строк. Здесь находятся `PasswordEpochDecision`, `PasswordEpochSlot`, `PasswordEpochState` и четыре связанных unit tests.
 > Проверенный `rust-server/src/main.rs`: blob SHA `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, 1 775 строк.
@@ -13,7 +13,7 @@
 > - `rust-server/src/protocol/diagnostics/dpi.rs`: `0081ec20a1329b47a4b69c859b0bc28fecdcec82`, 317 строк.
 > - `rust-server/src/protocol/diagnostics/syscalls.rs`: `a43151b9412a808ba5414347321c42f99e23db34`, 151 строка.
 > - `rust-server/src/protocol/metrics.rs`: `b78dbedeb0b96e0a39c5eb49161bb2b941b862ca`, 36 строк.
-> - `rust-server/src/protocol/stream.rs`: `9097f63cdc682a162ba853979ac31845ce0ed852`, 259 строк; содержит `StreamIdentity`, `StreamInventory`, `StreamRepairRound`, stream payload encoder и шесть профильных unit tests.
+> - `rust-server/src/protocol/stream.rs`: `9097f63cdc682a162ba853979ac31845ce0ed852`, 260 строк; содержит `StreamIdentity`, `StreamInventory`, `StreamRepairRound`, stream payload encoder и шесть профильных unit tests.
 > - Внешний потребитель метрик/DPI: `rust-server/src/web_panel/monitoring.rs`: `7afef16ee91c331f1eb184a173dedd8222d19324`, 387 строк.
 > - `rust-server/src/main.rs` запускает оба listener и использует `DpiFrame`; SHA указан выше.
 > Проверенные внешние зависимости ядра:
@@ -935,18 +935,32 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 ### 9.13. StreamDebugMetrics: неактивный диагностический путь
 
-Повторный поиск выполнен по всем 30 Rust-файлам `rust-server/src/**/*.rs` на branch HEAD `a6298f15bfc2fc35dda0047b6344bc7ba2725f45`. Найдены следующие ссылки:
+Повторный поиск выполнен на HEAD `7f770b3abdde57427b3a370b11612a8b4540f26f` по всем 31 Rust-файлу `rust-server/src/**/*.rs`; дополнительно проверены все 33 Rust-файла `rust-client/src/**/*.rs` и конкретные Android parser/call-site файлы.
 
-- `main.rs`: поле `App.stream_debug_active` инициализируется как `Arc<AtomicBool>::new(false)`; других ссылок на флаг в этом файле нет.
-- `protocol.rs`: флаг клонируется в `ProtocolEngine` и читается в `on_tick`; вызовов `store`, `swap` или `fetch_update`, включающих его, в полном проверенном серверном Rust scope нет.
-- `StreamDebugMetrics`, `StreamDebugSnapshot` и поле `Session.stream_debug` используются только внутри `protocol.rs`. В остальных 29 Rust-файлах нет ссылок на эти типы/поле, snapshot reader или reset caller.
-- В `protocol.rs` `generation()` и `publish()` вызываются только под `cfg(feature = "diagnostics")`; `snapshot()` и `reset()` не имеют найденных production callers.
-- Следовательно, в проверенном `rust-server/src` штатный код не включает `debug_enabled`, а опубликованные stream-debug counters не имеют Rust consumer. Monitoring endpoint читает другие gauges/metrics.
+Серверный путь:
+- `main.rs`: `App.stream_debug_active` объявлен и инициализируется как `Arc<AtomicBool>::new(false)`; других ссылок на флаг в этом файле нет.
+- `protocol.rs`: флаг клонируется в `ProtocolEngine` и читается в `on_tick`. Поиск по всем 31 server Rust files не обнаружил записи `true` через `store`, `swap`, `fetch_update` или иной setter. В текущем серверном коде штатный путь не включает `debug_enabled`.
+- `StreamDebugMetrics`, `StreamDebugSnapshot` и `Session.stream_debug` используются только внутри `protocol.rs`. В остальных server Rust files нет references к этим типам/полю, snapshot reader или reset caller.
+- `generation()` и `publish()` вызываются только под `cfg(feature = "diagnostics")`; `snapshot()` и `reset()` не имеют найденных production callers. `publish()` дополнительно проверяет тот же неактивный atomic flag.
+- В проверенном server Rust scope не найдено сериализации `StreamDebugSnapshot`, endpoint или consumer в `web_panel`. Поэтому даже включение флага само по себе не доказывает наличие внешнего пути чтения counters.
 
-Это подтверждает неактивный/незавершённый stream-debug путь внутри текущего server Rust tree, но не доказывает отсутствие внешнего потребителя в Android UI, иных каталогах репозитория или вне репозитория: эти поверхности этим поиском не характеризовались. Не переносить и не удалять `StreamDebugMetrics` в рамках этапа Stream inventory/repair; его продуктовый контракт и внешние consumers требуют отдельной проверки/решения.
+Отдельный клиентский поток, который нельзя путать с серверным `StreamDebugMetrics`:
+- `rust-client/src/diagnostics/stream_diagnostics.rs` объявляет самостоятельный `StreamDiagnostics` и пишет локальные структурированные log lines с префиксом `__Shod_STREAM__|` через `log_error!`. Его используют `rust-client/src/session/session.rs` и `rust-client/src/transport/turn/turn.rs`.
+- Android `StreamDiagnosticParser` разбирает именно этот префикс; `TunnelManager` направляет такие строки в журнал приложения.
+- Этот поток передаёт локальные события клиента о стадиях TURN/DTLS и не читает `StreamDebugMetrics`, `StreamDebugSnapshot` или server-side counters. Совпадение слова Stream в названиях не означает общей реализации или контракта.
 
+Проверенные исходники и SHA:
+- `rust-server/src/main.rs`: `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`.
+- `rust-server/src/protocol/protocol.rs`: `1f0f1955b6fc0abd8971446f021fe5e8476fb0d0`.
+- `rust-client/src/diagnostics/stream_diagnostics.rs`: `5420141d5b413c8f0c27d35ab661604bccc52633`.
+- `rust-client/src/session/session.rs`: `5fcd9b9475f5570817a019a05a181cd456b817d2`.
+- `rust-client/src/transport/turn/turn.rs`: `1427b7f0c763b1a2f55fad8508102f1a5b7eaa51`.
+- `app/src/main/java/com/shod/client/vpn/diagnostics/StreamDiagnosticParser.kt`: `ebbc9b78e25e543651044791cd88ce69ebbb6410`.
+- `app/src/main/java/com/shod/client/TunnelManager.kt`: `f90fb99643f113c1346cebc45f70d66f3b458127`.
 
+Это подтверждает неактивный/незавершённый server-side stream-debug путь в текущем исходном дереве. Клиентский диагностический журнал работает отдельно. Не переносить и не удалять `StreamDebugMetrics` в рамках stream inventory/repair; его дальнейшая судьба — отдельная задача: либо удалить неиспользуемый серверный механизм, либо определить реальный setter, transport/API и consumer. Никакой из этих вариантов пока не реализован.
 
+ 
 ### 9.14. Process-static gauges и restart baseline
 
 Проверено по ProtocolEngine::new/session_added/session_removed/publish_memory_gauges, ProtocolEngine::on_io_counters и control_loop.
