@@ -370,8 +370,8 @@ mod replay;
 mod stream;
 
 use stream::{
-    StreamIdentity, StreamInventory, StreamRepairRound, STREAM_CONTROL_CARRIERS,
-    STREAM_REPAIR_PREFIX,
+    STREAM_ALIVE_PREFIX, STREAM_CONTROL_CARRIERS, STREAM_REPAIR_PREFIX, StreamIdentity,
+    StreamInventory, StreamRepairRound,
 };
 
 use password_epoch::PasswordEpochDecision;
@@ -4962,12 +4962,6 @@ mod tests {
         }
     }
 
-    
-
-    
-
-    
-
     #[test]
     fn session_lease_is_control() {
         assert!(is_control_payload(SESSION_LEASE));
@@ -5029,12 +5023,6 @@ mod tests {
         assert!(session_is_disconnected_password(8, "pass", 7, "pass"));
         assert!(!session_is_disconnected_password(8, "other", 7, "pass"));
     }
-
-    
-
-    
-
-    
 
     #[test]
     fn generation_parser_accepts_decimal_boundaries_without_timestamp_ordering() {

@@ -1,7 +1,7 @@
 use super::MAX_STREAM_WORKERS;
 
 pub(super) const STREAM_REPAIR_PREFIX: &[u8] = b"\xffShod_STREAM_REPAIR_V1";
-const STREAM_ALIVE_PREFIX: &[u8] = b"\xffShod_STREAM_ALIVE_V1";
+pub(super) const STREAM_ALIVE_PREFIX: &[u8] = b"\xffShod_STREAM_ALIVE_V1";
 const STREAM_REPAIR_GRACE_MS: u64 = 30_000;
 const STREAM_REPAIR_ESCALATE_MS: u64 = 60_000;
 const STREAM_ALIVE_INTERVAL_MS: u64 = 10_000;
@@ -178,80 +178,80 @@ mod tests {
     use super::*;
 
     #[test]
-        fn stream_control_payload_is_compact_and_deterministic() {
-            let payload = stream_control_payload(STREAM_REPAIR_PREFIX, 7, 36, &[14, 28]);
-            assert!(payload.starts_with(STREAM_REPAIR_PREFIX));
-            let offset = STREAM_REPAIR_PREFIX.len();
-            assert_eq!(&payload[offset..offset + 8], &7u64.to_be_bytes());
-            assert_eq!(&payload[offset + 8..offset + 10], &36u16.to_be_bytes());
-            assert_eq!(payload[offset + 10], 2);
-            assert_eq!(&payload[offset + 11..offset + 13], &14u16.to_be_bytes());
-            assert_eq!(&payload[offset + 13..offset + 15], &28u16.to_be_bytes());
-            assert_eq!(payload.len(), STREAM_REPAIR_PREFIX.len() + 15);
-        }
+    fn stream_control_payload_is_compact_and_deterministic() {
+        let payload = stream_control_payload(STREAM_REPAIR_PREFIX, 7, 36, &[14, 28]);
+        assert!(payload.starts_with(STREAM_REPAIR_PREFIX));
+        let offset = STREAM_REPAIR_PREFIX.len();
+        assert_eq!(&payload[offset..offset + 8], &7u64.to_be_bytes());
+        assert_eq!(&payload[offset + 8..offset + 10], &36u16.to_be_bytes());
+        assert_eq!(payload[offset + 10], 2);
+        assert_eq!(&payload[offset + 11..offset + 13], &14u16.to_be_bytes());
+        assert_eq!(&payload[offset + 13..offset + 15], &28u16.to_be_bytes());
+        assert_eq!(payload.len(), STREAM_REPAIR_PREFIX.len() + 15);
+    }
 
     #[test]
-        fn stream_repair_round_deduplicates_and_escalates_by_sequence() {
-            let mut round = StreamRepairRound::default();
-            assert!(round.repair_payload(&[14, 28], 36, 0).is_none());
-            let first = round.repair_payload(&[14, 28], 36, 30_000).unwrap();
-            assert!(round.repair_payload(&[14, 28], 36, 31_000).is_none());
-            let next = round.repair_payload(&[14, 28], 36, 90_000).unwrap();
-            assert_ne!(first, next);
-        }
+    fn stream_repair_round_deduplicates_and_escalates_by_sequence() {
+        let mut round = StreamRepairRound::default();
+        assert!(round.repair_payload(&[14, 28], 36, 0).is_none());
+        let first = round.repair_payload(&[14, 28], 36, 30_000).unwrap();
+        assert!(round.repair_payload(&[14, 28], 36, 31_000).is_none());
+        let next = round.repair_payload(&[14, 28], 36, 90_000).unwrap();
+        assert_ne!(first, next);
+    }
 
     #[test]
-        fn stream_repair_round_emits_alive_after_recovery() {
-            let mut round = StreamRepairRound::default();
-            assert!(round.repair_payload(&[14], 36, 0).is_none());
-            let repair = round.repair_payload(&[14], 36, 30_000).unwrap();
-            round.recovered(36, 30_100);
-            let alive = round.alive_payload(30_100).unwrap();
+    fn stream_repair_round_emits_alive_after_recovery() {
+        let mut round = StreamRepairRound::default();
+        assert!(round.repair_payload(&[14], 36, 0).is_none());
+        let repair = round.repair_payload(&[14], 36, 30_000).unwrap();
+        round.recovered(36, 30_100);
+        let alive = round.alive_payload(30_100).unwrap();
+        assert!(alive.starts_with(STREAM_ALIVE_PREFIX));
+        assert_ne!(repair, alive);
+        assert!(round.alive_payload(35_500).is_none());
+        assert!(round.alive_payload(40_100).is_some());
+        assert!(round.alive_payload(45_100).is_none());
+    }
+
+    #[test]
+    fn ten_stream_repair_rounds_converge_without_cross_client_state() {
+        let mut rounds: Vec<_> = (0..10).map(|_| StreamRepairRound::default()).collect();
+        for (client, round) in rounds.iter_mut().enumerate() {
+            let missing = [client as u16 + 1, client as u16 + 21];
+            assert!(round.repair_payload(&missing, 36, 0).is_none());
+            let repair = round
+                .repair_payload(&missing, 36, STREAM_REPAIR_GRACE_MS)
+                .unwrap();
+            assert!(repair.ends_with(&(client as u16 + 21).to_be_bytes()));
+            round.recovered(36, STREAM_REPAIR_GRACE_MS + 1);
+            let alive = round.alive_payload(STREAM_REPAIR_GRACE_MS + 1).unwrap();
             assert!(alive.starts_with(STREAM_ALIVE_PREFIX));
-            assert_ne!(repair, alive);
-            assert!(round.alive_payload(35_500).is_none());
-            assert!(round.alive_payload(40_100).is_some());
-            assert!(round.alive_payload(45_100).is_none());
         }
+    }
 
     #[test]
-        fn ten_stream_repair_rounds_converge_without_cross_client_state() {
-            let mut rounds: Vec<_> = (0..10).map(|_| StreamRepairRound::default()).collect();
-            for (client, round) in rounds.iter_mut().enumerate() {
-                let missing = [client as u16 + 1, client as u16 + 21];
-                assert!(round.repair_payload(&missing, 36, 0).is_none());
-                let repair = round
-                    .repair_payload(&missing, 36, STREAM_REPAIR_GRACE_MS)
-                    .unwrap();
-                assert!(repair.ends_with(&(client as u16 + 21).to_be_bytes()));
-                round.recovered(36, STREAM_REPAIR_GRACE_MS + 1);
-                let alive = round.alive_payload(STREAM_REPAIR_GRACE_MS + 1).unwrap();
-                assert!(alive.starts_with(STREAM_ALIVE_PREFIX));
-            }
-        }
+    fn stream_control_payload_represents_all_supported_workers() {
+        let workers: Vec<u16> = (1..=MAX_STREAM_WORKERS_U16).collect();
+        let payload =
+            stream_control_payload(STREAM_REPAIR_PREFIX, 9, MAX_STREAM_WORKERS_U16, &workers);
+        let offset = STREAM_REPAIR_PREFIX.len();
+        assert_eq!(payload[offset + 10], MAX_STREAM_WORKERS_U16 as u8);
+        assert_eq!(
+            &payload[payload.len() - 2..],
+            &MAX_STREAM_WORKERS_U16.to_be_bytes()
+        );
+    }
 
     #[test]
-        fn stream_control_payload_represents_all_supported_workers() {
-            let workers: Vec<u16> = (1..=MAX_STREAM_WORKERS_U16).collect();
-            let payload =
-                stream_control_payload(STREAM_REPAIR_PREFIX, 9, MAX_STREAM_WORKERS_U16, &workers);
-            let offset = STREAM_REPAIR_PREFIX.len();
-            assert_eq!(payload[offset + 10], MAX_STREAM_WORKERS_U16 as u8);
-            assert_eq!(
-                &payload[payload.len() - 2..],
-                &MAX_STREAM_WORKERS_U16.to_be_bytes()
-            );
-        }
-
-    #[test]
-        fn stream_control_payload_caps_untrusted_worker_list_at_u8_limit() {
-            let workers: Vec<u16> = (0..300u16).collect();
-            let payload = stream_control_payload(STREAM_REPAIR_PREFIX, 4, 300, &workers);
-            let offset = STREAM_REPAIR_PREFIX.len();
-            assert_eq!(payload[offset + 10], u8::MAX);
-            assert_eq!(
-                payload.len(),
-                STREAM_REPAIR_PREFIX.len() + 11 + usize::from(u8::MAX) * 2
-            );
-        }
+    fn stream_control_payload_caps_untrusted_worker_list_at_u8_limit() {
+        let workers: Vec<u16> = (0..300u16).collect();
+        let payload = stream_control_payload(STREAM_REPAIR_PREFIX, 4, 300, &workers);
+        let offset = STREAM_REPAIR_PREFIX.len();
+        assert_eq!(payload[offset + 10], u8::MAX);
+        assert_eq!(
+            payload.len(),
+            STREAM_REPAIR_PREFIX.len() + 11 + usize::from(u8::MAX) * 2
+        );
+    }
 }
