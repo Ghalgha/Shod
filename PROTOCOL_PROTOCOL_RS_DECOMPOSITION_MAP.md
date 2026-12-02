@@ -1,10 +1,10 @@
 # Проверенная карта зависимостей и декомпозиции protocol.rs
 
-> Статус: аналитический документ. Декомпозиция выполнена частично: реализация `ReplayState` вынесена в `protocol/replay.rs`, но относящиеся к ней unit tests пока остаются в `protocol.rs`. Этот документ не разрешает дальнейшие изменения кода.
+> Статус: аналитический документ. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в `protocol/replay.rs`; перенос тестов завершён. Остальные части `protocol.rs` ещё не декомпозированы. Этот документ не разрешает дальнейшие изменения кода.
 >
 > Проверенная ветка: `migration/phase-1-foundation`.
-> Проверенный `rust-server/src/protocol/protocol.rs`: blob SHA `7efeb54a7706e57e3a8b612eb77a33c03014483d`, 6 334 строки.
-> Проверенный `rust-server/src/protocol/replay.rs`: blob SHA `e0306a82cf39197c5cdfc41a2c15fe50e53c2e45`, 81 строка. Реализация `ReplayState` уже вынесена из `protocol.rs`; связанные unit tests пока остаются в тестовом модуле родительского файла.
+> Проверенный `rust-server/src/protocol/protocol.rs`: blob SHA `0a40f32ade198941e685800ba27ed19f74436a03`, 6 129 строк.
+> Проверенный `rust-server/src/protocol/replay.rs`: blob SHA `639961f95c2547fbdc50d7042d66d114632f1d8e`, 288 строк. Реализация `ReplayState`, восемь связанных unit tests и helper `ReplayReference` находятся в этом модуле.
 > Проверенный `rust-server/src/main.rs`: blob SHA `68a5e48cbb3193e15f5054bca28dbed85b23e0a5`, 1 775 строк.
 > Проверенные внешние зависимости ядра:
 > - `rust-server/src/dataplane/dataplane.rs`: `4a058710c07a2f41ca1a6ee8a0fc415279a1efdb`, 500 строк.
@@ -510,13 +510,13 @@ Metrics должны иметь отдельного владельца/моду
 - `replay_window_matches_independent_reference_model` — seeded-random последовательности против независимой set-based reference model; модель независимо реализует текущее правило расширения `u16`, но не может отличить старый пакет предыдущего полного цикла от нового пакета с тем же `u16`;
 - `ten_clients_one_gigabit_replay_path_is_predictable` — 10 независимых ReplayState в отдельных потоках и проверка суммарного объёма принятых данных. Это синтетический unit test, не benchmark пропускной способности и не ProtocolEngine integration test.
 
-В текущем snapshot все восемь перечисленных replay-specific unit tests находятся в родительском `protocol.rs`. Три дополнительных теста покрывают границы окна/half-range, повторное использование bitmap slots и seeded-random сравнение с независимой reference model. Наличие этих unit tests подтверждает поведение алгоритма на указанных сценариях, но не доказывает защиту от повторной доставки аутентичного пакета после полного цикла `u16` и не заменяет отдельную integration characterization через `ProtocolEngine`.
+В текущем snapshot все восемь перечисленных replay-specific unit tests находятся в `protocol/replay.rs` внутри дочернего `#[cfg(test)] mod tests`; helper `ReplayReference` перенесён туда же. Три дополнительных теста покрывают границы окна/half-range, повторное использование bitmap slots и seeded-random сравнение с независимой reference model. Наличие этих unit tests подтверждает поведение алгоритма на указанных сценариях, но не доказывает защиту от повторной доставки аутентичного пакета после полного цикла `u16` и не заменяет отдельную integration characterization через `ProtocolEngine`.
 
 ### Оценка извлечения ReplayState
 
 **Извлечение реализации уже выполнено.** В `protocol.rs` объявлен `mod replay;` и сохранён re-export `pub use replay::ReplayState;` (строки 938–939). В `replay.rs` находятся структура, константы и все пять методов алгоритма. `new()` имеет видимость `pub(crate)`, `accept()` — `pub(super)`, внутренние bitmap methods остаются приватными. Поле и оба call sites остались в `protocol.rs`.
 
-**Незавершённая часть этапа:** replay-specific unit tests и helper `ReplayReference` всё ещё находятся в родительском `protocol.rs`; их перенос в дочерний тестовый модуль не выполнен. В рамках текущей проверки исходный код не менялся, тесты и CI не запускались. Поэтому перенос реализации подтверждён, но полный этап по первоначальным критериям приёмки нельзя объявить завершённым.
+**Выполнение этапа:** все восемь replay-specific unit tests и helper `ReplayReference` перенесены в дочерний тестовый модуль `protocol/replay.rs`; из `protocol.rs` удалены только эти тесты и ставшие ненужными тестовые импорты. Реализация `ReplayState`, её видимость, вызовы и алгоритм не менялись. Перенос проверен по итоговым blob SHA и diff. Тесты и CI не запускались, поэтому компиляция и выполнение тестов пока не подтверждены.
 
 ### OutState и RTP clocks: не смешивать с ReplayState
 
