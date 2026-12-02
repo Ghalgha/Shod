@@ -942,7 +942,7 @@ control_loop обрабатывает Payload и IngressBeforeTunnel так:
 
 Сквозной путь:
 - `rust-server/Cargo.toml`: default features теперь включают только `stream-debug`; feature `diagnostics` включает `stream-debug` как зависимость. Поэтому стандартная серверная сборка содержит stream counters, но не включает DPI/syscalls diagnostics, которые по-прежнему gated отдельно через `diagnostics`.
-- `App.stream_debug_active` остаётся выключенным при старте (`false)); тот же `Arc<AtomicBool>` передаётся в engine factory, `ProtocolEngine`, `HotSession` и публичный `Session`.
+- `App.stream_debug_active` остаётся выключенным при старте (`false`); тот же `Arc<AtomicBool>` передаётся в engine factory, `ProtocolEngine`, `HotSession` и публичный `Session`.
 - При `stream-debug` dataplane хранит локальные счётчики в `HotDebug`. Uplink учитывается в трёх фактических успешных путях передачи/приёма; downlink — после успешной отправки пакета/всех его фрагментов. Байты и пакеты накапливаются отдельно по направлениям.
 - `ProtocolEngine::on_tick` обновляет `debug_enabled` из общего atomic flag. На maintenance publication `HotSession::publish_counters` передаёт значения в `Session.stream_debug`; удаляемая hot-сессия также публикует финальные counters. Это не синхронный per-packet API: web snapshot может отставать до следующего dataplane publication tick.
 - Поколение `StreamDebugMetrics` позволяет сбросить локальные dataplane counters без блокировки hot path. Включение через API делает reset только при переходе disabled → enabled; выключение останавливает новые increments, сохраняя последние опубликованные значения в памяти процесса. Отдельный reset очищает значения, не меняя active state. При старте процесса значения не восстанавливаются из постоянного хранилища.
@@ -1384,7 +1384,7 @@ ProtocolEngine в protocol.rs:
 4. Шесть unit tests покрывают чистый repair/payload logic, но прямых tests для `StreamInventory` и полного engine reconcile по-прежнему нет. Это остаётся явным пробелом покрытия, несмотря на успешный CI.
 5. `test_stream_descriptor_tracking_and_no_leak_on_reconnect_and_teardown` проверяет RouteTable, а `test_bootstrap_effective_workers_prevents_phantom_max_repair` — синтетическую модель, не production inventory builder.
 
-**Статус:** структурный перенос stream inventory/repair завершён и прошёл CI №1043. Поведение orchestration, очередей, таймеров, wire protocol и клиентской стороны не изменялось. Следующая отдельная тема — аудит `StreamDebugMetrics` и его реальных consumers; она не включена в завершённый этап и не изменялась.
+**Статус:** структурный перенос stream inventory/repair завершён и прошёл CI №1043. Поведение orchestration, очередей, таймеров, wire protocol и клиентской стороны не изменялось. Последующее сквозное подключение `StreamDebugMetrics` описано в §9.13 и §12.8.
 
 
 ### 12.8. StreamDebugMetrics — сквозное подключение завершено
