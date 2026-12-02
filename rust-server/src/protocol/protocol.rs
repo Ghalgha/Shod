@@ -4766,8 +4766,8 @@ pub async fn password_janitor(app: Arc<App>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::diagnostics::{DIAGNOSTIC_REQUEST_MAX_BYTES, read_diagnostic_request};
+    use super::*;
     use crate::model::PasswordEntry;
 
     #[test]
