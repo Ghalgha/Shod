@@ -61,3 +61,36 @@ where
         Ok(Ok(()))
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn diagnostic_request_reader_accepts_128_bytes_and_rejects_more() {
+        let (mut writer, mut reader) = tokio::io::duplex(512);
+        let expected = "x".repeat(DIAGNOSTIC_REQUEST_MAX_BYTES);
+        writer
+            .write_all(format!("{expected}\\n").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(
+            read_diagnostic_request(&mut reader).await.unwrap(),
+            Some(expected)
+        );
+
+        let (mut writer, mut reader) = tokio::io::duplex(512);
+        writer
+            .write_all("x".repeat(DIAGNOSTIC_REQUEST_MAX_BYTES + 1).as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(
+            read_diagnostic_request(&mut reader)
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+}
