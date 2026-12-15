@@ -1,0 +1,41 @@
+{
+  "schema": "shod.native-client-provenance.v4",
+  "marker": "Shod_RUST_NATIVE_PRODUCTION_V1",
+  "producer": "rust-client/build_android_wsl.sh",
+  "runtime": "rust",
+  "buildSystem": "cargo-ndk",
+  "profile": "release",
+  "transport": "rust-turn-sans-io-rfc8656-channeldata",
+  "transportMarker": "Shod_RUST_TURN_SANS_IO_V1",
+  "nativeCoreAbi": 1,
+  "package": "shod-client",
+  "repositoryPackageVersion": "0.1.0",
+  "artifactVersion": "0.1.0",
+  "buildInputSha256": "A949FBF85736CDD15911253378A49D78B56165DB73E6AA397315166DCE79BC76",
+  "cargoTomlSha256": "F643316425D1A8839DBE7B4FB8B5892820A717E8D3E11B3B8BAD58F5349572EA",
+  "cargoLockSha256": "699B125BCEE5E2774E41F8A6E7E49BECDF2FEB40901B8055251D791F4232887D",
+  "generatedAtUtc": "2026-11-30T16:43:35.6745747Z",
+  "artifacts": [
+    {
+      "abi": "arm64-v8a",
+      "target": "aarch64-linux-android",
+      "path": "app/src/main/jniLibs/arm64-v8a/libclient.so",
+      "size": 9455352,
+      "sha256": "390BEF036D9B4F7FF50B6AF3C09029D5923473D821DEFA88084E0C6D812B529B"
+    },
+    {
+      "abi": "armeabi-v7a",
+      "target": "armv7-linux-androideabi",
+      "path": "app/src/main/jniLibs/armeabi-v7a/libclient.so",
+      "size": 6863992,
+      "sha256": "7C633F4E0032B042C8D9524E4626779AF20706AFB779C5D637CF5DD59D6C2F1C"
+    },
+    {
+      "abi": "x86_64",
+      "target": "x86_64-linux-android",
+      "path": "app/src/main/jniLibs/x86_64/libclient.so",
+      "size": 11095360,
+      "sha256": "A570E7401699ED972E62410D821A2D23CFBA78F0EC29FDD2FC1C5A73F4E20681"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 amurcanov -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+
+<resources>
+    <color name="tv_banner_background">#1E2021</color>
+    <color name="app_background">#1E2021</color>
+    <color name="widget_card_background">#252728</color>
+    <color name="widget_card_stroke">#414546</color>
+    <color name="widget_button_bg_active">#35494A</color>
+    <color name="widget_button_bg_inactive">#303234</color>
+    <color name="widget_button_stroke_active">#7FB6B3</color>
+    <color name="widget_button_stroke_inactive">#414546</color>
+    <color name="widget_text">#E7E8E8</color>
+    <color name="widget_status_connected">#7FB6B3</color>
+    <color name="widget_status_disconnected">#A9ADAE</color>
+</resources>
