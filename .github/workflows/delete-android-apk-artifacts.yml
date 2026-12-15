@@ -1,0 +1,56 @@
+name: Delete Android APK artifacts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: delete-android-apk-artifacts
+  cancel-in-progress: false
+
+jobs:
+  delete-apks:
+    name: Delete stored Android APK artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete only shod-debug-apk artifacts
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const artifacts = await github.paginate(
+              github.rest.actions.listArtifactsForRepo,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                per_page: 100,
+              }
+            );
+
+            const targets = artifacts.filter(
+              artifact => artifact.name === 'shod-debug-apk' && !artifact.expired
+            );
+
+            const totalBytes = targets.reduce(
+              (sum, artifact) => sum + artifact.size_in_bytes,
+              0
+            );
+
+            core.info(`Found ${targets.length} shod-debug-apk artifacts (${(totalBytes / 1024 / 1024).toFixed(2)} MiB).`);
+            core.info('Artifacts with any other name will be preserved.');
+
+            let deleted = 0;
+            for (const artifact of targets) {
+              await github.rest.actions.deleteArtifact({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                artifact_id: artifact.id,
+              });
+              deleted++;
+              core.info(`Deleted ${artifact.name} (ID ${artifact.id}, ${artifact.size_in_bytes} bytes).`);
+            }
+
+            core.info(`Finished. Deleted ${deleted} APK artifacts.`);
